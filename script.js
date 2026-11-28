@@ -15,6 +15,11 @@ let cloudExperimentBusy = false;
 let cloudMemoryWorkspaceId = null;
 let cloudMemoryBusy = false;
 
+const withBusinessFlowLoading = (task, message) => {
+  const loading = window.BusinessFlowLoading;
+  return loading?.run ? loading.run(task, { message }) : (typeof task === "function" ? task() : task);
+};
+
 const DEFAULT_GOALS = [];
 
 const MEMORY_CATEGORIES = [
@@ -51,7 +56,9 @@ function getActivityCloudState() {
   return cloud?.signedIn && cloud?.apiConnected && cloud?.businessId ? cloud : null;
 }
 
+let activityLoadVersion = 0;
 async function loadWorkspaceActivity() {
+  const requestVersion = ++activityLoadVersion;
   const cloud = getActivityCloudState();
   activityItems = [];
   renderActivityCenter();
@@ -60,11 +67,16 @@ async function loadWorkspaceActivity() {
     if (status) status.textContent = "Connect to a cloud workspace to view activity.";
     return;
   }
+  const isCurrent = () => requestVersion === activityLoadVersion &&
+    (() => {
+      const latest = getActivityCloudState();
+      return latest?.businessId === cloud.businessId;
+    })();
   try {
     const result = await window.BusinessFlowCloud.request(
       "/api/business-intelligence/activity?business_id=" + encodeURIComponent(cloud.businessId) + "&limit=80"
     );
-    if (getActivityCloudState()?.businessId !== cloud.businessId) return;
+    if (!isCurrent()) return;
     activityItems = Array.isArray(result.activity) ? result.activity.map(item => ({
       id: item.id, eventKey: item.event_key, type: item.event_type,
       title: item.title, message: item.message, entityId: item.entity_id || "",
@@ -72,7 +84,7 @@ async function loadWorkspaceActivity() {
     })) : [];
     renderActivityCenter();
   } catch (error) {
-    if (getActivityCloudState()?.businessId !== cloud.businessId) return;
+    if (!isCurrent()) return;
     console.error("BusinessFlow cloud activity could not be loaded:", error);
     activityItems = [];
     renderActivityCenter();
@@ -164,11 +176,13 @@ function setupActivityCenter() {
     const pending = activityItems.filter(item => !item.read && item.cloud && item.id);
     if (!pending.length) return;
     try {
-      for (const item of pending) {
-        await window.BusinessFlowCloud.request("/api/business-intelligence/activity/" + encodeURIComponent(item.id), {
-          method: "PATCH", body: JSON.stringify({ business_id: cloud.businessId, is_read: true })
-        });
-      }
+      await withBusinessFlowLoading(async () => {
+        for (const item of pending) {
+          await window.BusinessFlowCloud.request("/api/business-intelligence/activity/" + encodeURIComponent(item.id), {
+            method: "PATCH", body: JSON.stringify({ business_id: cloud.businessId, is_read: true })
+          });
+        }
+      }, "Updating workspace activity…");
       if (getActivityCloudState()?.businessId !== cloud.businessId) return;
       activityItems = activityItems.map(item => ({ ...item, read: true }));
       renderActivityCenter();
@@ -186,7 +200,10 @@ function setupActivityCenter() {
     }
     if (!activityItems.length || !window.confirm("Clear this workspace's cloud activity history? This does not delete goals, experiments or imported datasets.")) return;
     try {
-      await window.BusinessFlowCloud.request("/api/business-intelligence/activity?business_id=" + encodeURIComponent(cloud.businessId), { method: "DELETE" });
+      await withBusinessFlowLoading(
+        () => window.BusinessFlowCloud.request("/api/business-intelligence/activity?business_id=" + encodeURIComponent(cloud.businessId), { method: "DELETE" }),
+        "Clearing workspace activity…"
+      );
       if (getActivityCloudState()?.businessId !== cloud.businessId) return;
       activityItems = [];
       renderActivityCenter();
@@ -197,7 +214,6 @@ function setupActivityCenter() {
   });
 }
 
-window.addEventListener("businessflow:workspace-changed", () => { void loadWorkspaceActivity(); });
 window.addEventListener("businessflow:cloud-state", () => { void loadWorkspaceActivity(); });
 
 
@@ -585,7 +601,7 @@ async function handleGoalAction(action, id) {
     const cloud = window.BusinessFlowCloud?.getState?.();
     if (cloud?.signedIn && cloud.apiConnected && cloud.businessId === cloudGoalWorkspaceId && /^[0-9a-f-]{36}$/i.test(id)) {
       try {
-        await window.BusinessFlowCloud.deleteGoal(cloud.businessId, id);
+        await withBusinessFlowLoading(() => window.BusinessFlowCloud.deleteGoal(cloud.businessId, id), "Deleting your business goal…");
       } catch (error) {
         showToast("Cloud delete failed: " + error.message);
         return;
@@ -617,7 +633,7 @@ async function handleGoalAction(action, id) {
 
     const nextGoal = { ...goal, current: value };
     try {
-      await window.BusinessFlowCloud.updateGoal(cloud.businessId, nextGoal);
+      await withBusinessFlowLoading(() => window.BusinessFlowCloud.updateGoal(cloud.businessId, nextGoal), "Updating your business goal…");
     } catch (error) {
       showToast("Cloud update failed: " + error.message);
       return;
@@ -690,7 +706,11 @@ function setupGoalForm() {
     const target = document.querySelector("#goal-target")?.value ?? "";
     const unit = document.querySelector("#goal-unit")?.value ?? "units";
 
-    if (await createGoal(title, current, target, unit)) {
+    const submitButton = event.submitter instanceof HTMLButtonElement ? event.submitter : form.querySelector('button[type="submit"]');
+    const saved = window.BusinessFlowLoading
+      ? await window.BusinessFlowLoading.runButton(submitButton, () => createGoal(title, current, target, unit), { message: "Saving your business goal…", buttonLabel: "Saving…" })
+      : await createGoal(title, current, target, unit);
+    if (saved) {
       form.reset();
 
       const currentField = document.querySelector("#goal-current");
@@ -760,8 +780,15 @@ function saveExperiments() {
   return true;
 }
 
+let cloudExperimentsLoadVersion = 0;
 async function loadCloudExperimentsForWorkspace(businessId) {
+  const requestVersion = ++cloudExperimentsLoadVersion;
   const cloud = window.BusinessFlowCloud?.getState?.();
+  const isCurrent = () => {
+    const latest = window.BusinessFlowCloud?.getState?.();
+    return requestVersion === cloudExperimentsLoadVersion &&
+      latest?.signedIn && latest.apiConnected && latest.businessId === businessId;
+  };
   experiments = [];
   cloudExperimentWorkspaceId = null;
   renderExperiments();
@@ -774,8 +801,7 @@ async function loadCloudExperimentsForWorkspace(businessId) {
     preserveLegacyBackup(EXPERIMENTS_KEY, LOCAL_EXPERIMENTS_BACKUP_KEY);
     updateLegacyImportControls();
     const records = await window.BusinessFlowCloud.loadExperiments(businessId);
-    const latest = window.BusinessFlowCloud?.getState?.();
-    if (!latest?.signedIn || !latest.apiConnected || latest.businessId !== businessId) return;
+    if (!isCurrent()) return;
     experiments = records.filter(record =>
       record && typeof record.id === "string" && typeof record.title === "string" &&
       EXPERIMENT_STATUSES.includes(record.status)
@@ -793,7 +819,7 @@ async function loadCloudExperimentsForWorkspace(businessId) {
     renderExperiments();
     updateStorageStatus();
   } catch (error) {
-    if (window.BusinessFlowCloud?.getState?.()?.businessId !== businessId) return;
+    if (!isCurrent()) return;
     console.error("BusinessFlow cloud experiments could not load:", error);
     experiments = [];
     cloudExperimentWorkspaceId = null;
@@ -821,13 +847,13 @@ async function importLocalExperimentsToCloud() {
   if (!localRecords.length) { showToast("No browser experiments are available to import."); return; }
   if (!confirm("Import " + localRecords.length + " browser experiment(s) into this workspace? Existing cloud experiments with the same title will be skipped. Your browser backup will be retained.")) return;
   try {
-    const remote = await window.BusinessFlowCloud.loadExperiments(cloud.businessId);
+    const remote = await withBusinessFlowLoading(() => window.BusinessFlowCloud.loadExperiments(cloud.businessId), "Checking existing experiments…");
     const titles = new Set(remote.map(item => String(item.title).trim().toLowerCase()));
     let imported = 0, skipped = 0;
     for (const item of localRecords) {
       const key = item.title.trim().toLowerCase();
       if (titles.has(key)) { skipped++; continue; }
-      await window.BusinessFlowCloud.createExperiment(cloud.businessId, item);
+      await withBusinessFlowLoading(() => window.BusinessFlowCloud.createExperiment(cloud.businessId, item), "Importing experiments…");
       titles.add(key); imported++;
     }
     await loadCloudExperimentsForWorkspace(cloud.businessId);
@@ -1032,7 +1058,9 @@ function setupExperimentForm() {
       const next = { ...item, title, hypothesis, baseline, result, status, notes, updatedAt: now,
         completedAt: status === "completed" ? (item.completedAt || now) : null };
       try {
-        await window.BusinessFlowCloud.updateExperiment(cloud.businessId, next);
+        const updateTask = () => window.BusinessFlowCloud.updateExperiment(cloud.businessId, next);
+        if (window.BusinessFlowLoading) await window.BusinessFlowLoading.runButton(form.querySelector('button[type="submit"]'), updateTask, { message: "Updating your experiment…", buttonLabel: "Updating…" });
+        else await updateTask();
       } catch (error) {
         showToast("Cloud update failed: " + error.message); return;
       } finally { cloudExperimentBusy = false; }
@@ -1049,7 +1077,10 @@ function setupExperimentForm() {
       completedAt: status === "completed" ? now : null, createdAt: now, updatedAt: now };
     if (cloudReady) {
       try {
-        const saved = await window.BusinessFlowCloud.createExperiment(cloud.businessId, newItem);
+        const createTask = () => window.BusinessFlowCloud.createExperiment(cloud.businessId, newItem);
+        const saved = window.BusinessFlowLoading
+          ? await window.BusinessFlowLoading.runButton(form.querySelector('button[type="submit"]'), createTask, { message: "Saving your experiment…", buttonLabel: "Saving…" })
+          : await createTask();
         Object.assign(newItem, { id: saved.id, status: saved.status,
           baseline: saved.baseline_value == null ? null : Number(saved.baseline_value),
           result: saved.result_value == null ? null : Number(saved.result_value),
@@ -1091,7 +1122,7 @@ async function handleExperimentAction(action, id) {
     )) return;
 
     if (cloudReady) {
-      try { await window.BusinessFlowCloud.deleteExperiment(cloud.businessId, id); }
+      try { await withBusinessFlowLoading(() => window.BusinessFlowCloud.deleteExperiment(cloud.businessId, id), "Deleting your experiment…"); }
       catch (error) { showToast("Cloud delete failed: " + error.message); return; }
     }
     const removed = experiments.splice(index, 1)[0];
@@ -1149,19 +1180,82 @@ function isValidMemory(x){return Boolean(x&&typeof x.id==="string"&&typeof x.tit
 function loadMemories(){preserveLegacyBackup(MEMORY_KEY,LOCAL_MEMORY_BACKUP_KEY);memories=[];cloudMemoryWorkspaceId=null;updateLegacyImportControls();}
 function saveMemories(){return true;}
 function memoryFromCloud(r){const c=r?.content&&typeof r.content==="object"?r.content:{};const category=MEMORY_CATEGORY_FROM_API[r?.category];if(!r?.id||!category||typeof c.title!=="string"||typeof c.date!=="string"||typeof c.details!=="string")return null;const x={id:r.id,title:c.title,category,date:c.date,content:c.details,createdAt:r.created_at||new Date().toISOString(),updatedAt:r.updated_at||r.created_at||new Date().toISOString()};return isValidMemory(x)?x:null;}
-async function loadCloudMemoriesForWorkspace(businessId){const cloud=window.BusinessFlowCloud?.getState?.();memories=[];cloudMemoryWorkspaceId=null;renderMemories();updateLegacyImportControls();if(!cloud?.signedIn||!cloud.apiConnected||!businessId||cloud.businessId!==businessId){updateStorageStatus();return;}try{preserveLegacyBackup(MEMORY_KEY,LOCAL_MEMORY_BACKUP_KEY);const records=await window.BusinessFlowCloud.loadMemories(businessId);const latest=window.BusinessFlowCloud?.getState?.();if(!latest?.signedIn||!latest.apiConnected||latest.businessId!==businessId)return;memories=records.map(memoryFromCloud).filter(Boolean);cloudMemoryWorkspaceId=businessId;renderMemories();updateLegacyImportControls();updateStorageStatus();}catch(e){if(window.BusinessFlowCloud?.getState?.()?.businessId!==businessId)return;console.error("BusinessFlow cloud memory could not load:",e);memories=[];cloudMemoryWorkspaceId=null;renderMemories();updateStorageStatus();showToast("Could not load cloud Business Memory. No browser cache was substituted.");}}
+let cloudMemoriesLoadVersion = 0;
+async function loadCloudMemoriesForWorkspace(businessId) {
+  const requestVersion = ++cloudMemoriesLoadVersion;
+  const cloud = window.BusinessFlowCloud?.getState?.();
+  const isCurrent = () => {
+    const latest = window.BusinessFlowCloud?.getState?.();
+    return requestVersion === cloudMemoriesLoadVersion &&
+      latest?.signedIn && latest.apiConnected && latest.businessId === businessId;
+  };
+  memories = [];
+  cloudMemoryWorkspaceId = null;
+  renderMemories();
+  updateLegacyImportControls();
+  if (!cloud?.signedIn || !cloud.apiConnected || !businessId || cloud.businessId !== businessId) {
+    updateStorageStatus();
+    return;
+  }
+  try {
+    preserveLegacyBackup(MEMORY_KEY, LOCAL_MEMORY_BACKUP_KEY);
+    const records = await window.BusinessFlowCloud.loadMemories(businessId);
+    if (!isCurrent()) return;
+    memories = records.map(memoryFromCloud).filter(Boolean);
+    cloudMemoryWorkspaceId = businessId;
+    renderMemories();
+    updateLegacyImportControls();
+    updateStorageStatus();
+  } catch (error) {
+    if (!isCurrent()) return;
+    console.error("BusinessFlow cloud memory could not load:", error);
+    memories = [];
+    cloudMemoryWorkspaceId = null;
+    renderMemories();
+    updateStorageStatus();
+    showToast("Could not load cloud Business Memory. No browser cache was substituted.");
+  }
+}
+
 function renderMemories(){const box=document.querySelector("#memory-list"),count=document.querySelector("#memory-count"),q=(document.querySelector("#memory-search")?.value||"").trim().toLowerCase();if(count)count.textContent=String(memories.length);if(!box)return;const rows=memories.filter(x=>[x.title,x.category,x.content,x.date].join(" ").toLowerCase().includes(q));if(!rows.length){box.innerHTML=q?'<p class="empty-state">No matching business memory found.</p>':'<p class="empty-state">No business knowledge saved in this cloud workspace yet. Add your first note.</p>';return;}box.innerHTML=rows.map(x=>{const id=escapeHTML(x.id);return `<article class="record-item panel"><div class="record-heading"><div><h3>${escapeHTML(x.title)}</h3><span class="count-pill">${escapeHTML(x.category)}</span></div><small>${formatDate(x.date)}</small></div><p>${formatText(x.content)}</p><div class="record-actions"><button class="small-button" type="button" data-memory-action="edit" data-id="${id}">Edit</button><button class="small-button danger" type="button" data-memory-action="delete" data-id="${id}">Delete</button></div></article>`;}).join("");}
 function getMemoryCloudState(){const c=window.BusinessFlowCloud?.getState?.();return c?.signedIn&&c.apiConnected&&c.businessId&&c.businessId===cloudMemoryWorkspaceId&&typeof window.BusinessFlowCloud?.createMemory==="function"?c:null;}
 function validateMemoryFields(t,c,d,v){if(!t||t.length>120)return "Title must contain 1–120 characters.";if(!MEMORY_CATEGORIES.includes(c))return "Choose a valid memory category.";if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return "Choose a valid date.";const parsed=new Date(d+"T00:00:00");if(Number.isNaN(parsed.getTime())||parsed.toISOString().slice(0,10)!==d)return "Choose a valid calendar date.";if(!v||v.length>4000)return "Details must contain 1–4,000 characters.";return null;}
 function memoryPayload(x){return {category:MEMORY_CATEGORY_TO_API[x.category],content:{title:x.title,date:x.date,details:x.content},source:"user"};}
-function setupMemoryForm(){const form=document.querySelector("#memory-form");if(!form)return;const dateInput=document.querySelector("#memory-date");if(dateInput&&!dateInput.value)dateInput.value=new Date().toISOString().slice(0,10);form.addEventListener("submit",async e=>{e.preventDefault();if(!form.reportValidity())return;const cloud=getMemoryCloudState();if(!cloud){showToast("Select a connected cloud workspace and wait for Business Memory to finish loading.");return;}if(cloudMemoryBusy)return;const title=document.querySelector("#memory-title").value.trim(),category=document.querySelector("#memory-category").value,date=document.querySelector("#memory-date").value,content=document.querySelector("#memory-content").value.trim(),err=validateMemoryFields(title,category,date,content);if(err){showToast(err);return;}cloudMemoryBusy=true;const button=form.querySelector('button[type="submit"]');if(button)button.disabled=true;try{const saved=await window.BusinessFlowCloud.createMemory(cloud.businessId,{title,category,date,content});if(window.BusinessFlowCloud?.getState?.()?.businessId!==cloud.businessId)return;const item=memoryFromCloud(saved);if(!item)throw Error("Server returned an unsupported memory record.");memories.unshift(item);renderMemories();form.reset();if(dateInput)dateInput.value=new Date().toISOString().slice(0,10);showToast("Business memory saved to your cloud workspace.");}catch(e){showToast("Cloud save failed: "+e.message);}finally{cloudMemoryBusy=false;if(button)button.disabled=false;}});}
-async function handleMemoryAction(action,id){const cloud=getMemoryCloudState(),i=memories.findIndex(x=>x.id===id);if(!cloud||i<0){showToast("This memory is not loaded from the selected cloud workspace.");return;}if(cloudMemoryBusy)return;const item=memories[i];if(action==="delete"){if(!confirm('Delete "'+item.title+'" permanently from the selected cloud workspace?'))return;cloudMemoryBusy=true;try{await window.BusinessFlowCloud.deleteMemory(cloud.businessId,id);if(window.BusinessFlowCloud?.getState?.()?.businessId!==cloud.businessId)return;memories.splice(i,1);renderMemories();showToast("Memory deleted from the cloud workspace.");}catch(e){showToast("Cloud delete failed: "+e.message);}finally{cloudMemoryBusy=false;}return;}if(action!=="edit")return;const title=prompt("Memory title:",item.title);if(title===null)return;const category=prompt("Category: Decision, Customer insight, Lesson learned, Process, Follow-up, or Other",item.category);if(category===null)return;const date=prompt("Date (YYYY-MM-DD):",item.date);if(date===null)return;const content=prompt("Details:",item.content);if(content===null)return;const next={...item,title:title.trim(),category:category.trim(),date:date.trim(),content:content.trim()},err=validateMemoryFields(next.title,next.category,next.date,next.content);if(err){showToast(err);return;}cloudMemoryBusy=true;try{const saved=await window.BusinessFlowCloud.updateMemory(cloud.businessId,id,memoryPayload(next));if(window.BusinessFlowCloud?.getState?.()?.businessId!==cloud.businessId)return;const updated=memoryFromCloud(saved);if(!updated)throw Error("Server returned an unsupported updated memory.");memories[i]=updated;renderMemories();showToast("Memory updated in the cloud workspace.");}catch(e){showToast("Cloud update failed: "+e.message);}finally{cloudMemoryBusy=false;}}
-async function importLocalMemoriesToCloud(){const cloud=getMemoryCloudState();if(!cloud){showToast("Sign in and select a cloud workspace first.");return;}let rows=[];try{const raw=localStorage.getItem(LOCAL_MEMORY_BACKUP_KEY)??localStorage.getItem(MEMORY_KEY),parsed=raw?JSON.parse(raw):[];if(Array.isArray(parsed))rows=parsed.filter(isValidMemory);}catch{showToast("Could not read the browser memory backup.");return;}if(!rows.length){showToast("No valid browser memories are available to import.");return;}if(!confirm("Import "+rows.length+" browser memory item(s) into this cloud workspace? Matching titles will be skipped. The browser backup will be retained."))return;cloudMemoryBusy=true;try{const remote=await window.BusinessFlowCloud.loadMemories(cloud.businessId),titles=new Set(remote.map(x=>String(x.content?.title||"").trim().toLowerCase()));let imported=0,skipped=0;for(const x of rows){const key=x.title.trim().toLowerCase();if(titles.has(key)){skipped++;continue;}await window.BusinessFlowCloud.createMemory(cloud.businessId,x);titles.add(key);imported++;}await loadCloudMemoriesForWorkspace(cloud.businessId);showToast("Memory import complete: "+imported+" imported, "+skipped+" skipped. Browser backup retained.");}catch(e){showToast("Memory import stopped: "+e.message+". Browser backup retained.");}finally{cloudMemoryBusy=false;}}
+function setupMemoryForm(){const form=document.querySelector("#memory-form");if(!form)return;const dateInput=document.querySelector("#memory-date");if(dateInput&&!dateInput.value)dateInput.value=new Date().toISOString().slice(0,10);form.addEventListener("submit",async e=>{e.preventDefault();if(!form.reportValidity())return;const cloud=getMemoryCloudState();if(!cloud){showToast("Select a connected cloud workspace and wait for Business Memory to finish loading.");return;}if(cloudMemoryBusy)return;const title=document.querySelector("#memory-title").value.trim(),category=document.querySelector("#memory-category").value,date=document.querySelector("#memory-date").value,content=document.querySelector("#memory-content").value.trim(),err=validateMemoryFields(title,category,date,content);if(err){showToast(err);return;}cloudMemoryBusy=true;const button=form.querySelector('button[type="submit"]');const saveTask=()=>window.BusinessFlowCloud.createMemory(cloud.businessId,{title,category,date,content});try{const saved=window.BusinessFlowLoading?await window.BusinessFlowLoading.runButton(button,saveTask,{message:"Saving Business Memory…",buttonLabel:"Saving…"}):await saveTask();if(window.BusinessFlowCloud?.getState?.()?.businessId!==cloud.businessId)return;const item=memoryFromCloud(saved);if(!item)throw Error("Server returned an unsupported memory record.");memories.unshift(item);renderMemories();form.reset();if(dateInput)dateInput.value=new Date().toISOString().slice(0,10);showToast("Business memory saved to your cloud workspace.");}catch(e){showToast("Cloud save failed: "+e.message);}finally{cloudMemoryBusy=false;}});}
+async function handleMemoryAction(action,id){const cloud=getMemoryCloudState(),i=memories.findIndex(x=>x.id===id);if(!cloud||i<0){showToast("This memory is not loaded from the selected cloud workspace.");return;}if(cloudMemoryBusy)return;const item=memories[i];if(action==="delete"){if(!confirm('Delete "'+item.title+'" permanently from the selected cloud workspace?'))return;cloudMemoryBusy=true;try{await withBusinessFlowLoading(() => window.BusinessFlowCloud.deleteMemory(cloud.businessId,id), "Deleting Business Memory…");if(window.BusinessFlowCloud?.getState?.()?.businessId!==cloud.businessId)return;memories.splice(i,1);renderMemories();showToast("Memory deleted from the cloud workspace.");}catch(e){showToast("Cloud delete failed: "+e.message);}finally{cloudMemoryBusy=false;}return;}if(action!=="edit")return;const title=prompt("Memory title:",item.title);if(title===null)return;const category=prompt("Category: Decision, Customer insight, Lesson learned, Process, Follow-up, or Other",item.category);if(category===null)return;const date=prompt("Date (YYYY-MM-DD):",item.date);if(date===null)return;const content=prompt("Details:",item.content);if(content===null)return;const next={...item,title:title.trim(),category:category.trim(),date:date.trim(),content:content.trim()},err=validateMemoryFields(next.title,next.category,next.date,next.content);if(err){showToast(err);return;}cloudMemoryBusy=true;try{const saved=await withBusinessFlowLoading(() => window.BusinessFlowCloud.updateMemory(cloud.businessId,id,memoryPayload(next)), "Updating Business Memory…");if(window.BusinessFlowCloud?.getState?.()?.businessId!==cloud.businessId)return;const updated=memoryFromCloud(saved);if(!updated)throw Error("Server returned an unsupported updated memory.");memories[i]=updated;renderMemories();showToast("Memory updated in the cloud workspace.");}catch(e){showToast("Cloud update failed: "+e.message);}finally{cloudMemoryBusy=false;}}
+async function importLocalMemoriesToCloud(){const cloud=getMemoryCloudState();if(!cloud){showToast("Sign in and select a cloud workspace first.");return;}let rows=[];try{const raw=localStorage.getItem(LOCAL_MEMORY_BACKUP_KEY)??localStorage.getItem(MEMORY_KEY),parsed=raw?JSON.parse(raw):[];if(Array.isArray(parsed))rows=parsed.filter(isValidMemory);}catch{showToast("Could not read the browser memory backup.");return;}if(!rows.length){showToast("No valid browser memories are available to import.");return;}if(!confirm("Import "+rows.length+" browser memory item(s) into this cloud workspace? Matching titles will be skipped. The browser backup will be retained."))return;cloudMemoryBusy=true;try{const remote=await withBusinessFlowLoading(() => window.BusinessFlowCloud.loadMemories(cloud.businessId), "Checking existing Business Memory…"),titles=new Set(remote.map(x=>String(x.content?.title||"").trim().toLowerCase()));let imported=0,skipped=0;for(const x of rows){const key=x.title.trim().toLowerCase();if(titles.has(key)){skipped++;continue;}await withBusinessFlowLoading(() => window.BusinessFlowCloud.createMemory(cloud.businessId,x), "Importing Business Memory…");titles.add(key);imported++;}await loadCloudMemoriesForWorkspace(cloud.businessId);showToast("Memory import complete: "+imported+" imported, "+skipped+" skipped. Browser backup retained.");}catch(e){showToast("Memory import stopped: "+e.message+". Browser backup retained.");}finally{cloudMemoryBusy=false;}}
 function setupMemoryActions(){document.querySelector("#import-local-memories")?.addEventListener("click",()=>void importLocalMemoriesToCloud());document.addEventListener("click",e=>{if(!(e.target instanceof Element))return;const b=e.target.closest("[data-memory-action]");if(b)void handleMemoryAction(b.dataset.memoryAction,b.dataset.id);});}
 function setupMemorySearch(){document.querySelector("#memory-search")?.addEventListener("input",renderMemories);}
 /* ---------- Navigation ---------- */
 
-function navigateTo(pageId) {
+function setSidebarNavigationOpen(isOpen, restoreFocus = false) {
+  const sidebar = document.querySelector("#sidebar");
+  const menuButton = document.querySelector(".menu-button");
+  const backdrop = document.querySelector("#sidebar-backdrop");
+  if (!sidebar || !menuButton) return;
+
+  const mobile = window.matchMedia("(max-width: 760px)").matches;
+  sidebar.classList.toggle("open", Boolean(isOpen));
+  document.body.classList.toggle("navigation-open", Boolean(isOpen) && mobile);
+  menuButton.setAttribute("aria-expanded", String(Boolean(isOpen)));
+
+  if (mobile) {
+    sidebar.inert = !isOpen;
+    sidebar.setAttribute("aria-hidden", String(!isOpen));
+  } else {
+    sidebar.inert = false;
+    sidebar.removeAttribute("aria-hidden");
+  }
+  backdrop?.setAttribute("aria-hidden", String(!isOpen));
+
+  if (isOpen && mobile) {
+    sidebar.querySelector('a[href], button:not([disabled])')?.focus();
+  } else if (restoreFocus && mobile) {
+    menuButton.focus();
+  }
+}
+
+function navigateTo(pageId, options = {}) {
   let page = document.getElementById(pageId);
   if (!page || !page.classList.contains("page")) return;
 
@@ -1204,12 +1298,16 @@ function navigateTo(pageId) {
       : (page.querySelector("h1")?.textContent || "Workspace");
   }
 
-  document.querySelector("#sidebar")?.classList.remove("open");
-  document.body.classList.remove("navigation-open");
-  document.querySelector(".menu-button")?.setAttribute("aria-expanded", "false");
+  setSidebarNavigationOpen(false);
+  const pageHeading = page.querySelector("h1");
+  if (pageHeading) {
+    pageHeading.setAttribute("tabindex", "-1");
+    pageHeading.focus({ preventScroll: true });
+  }
 
   if (location.hash !== "#" + pageId) {
-    history.replaceState(null, "", "#" + pageId);
+    if (options.history !== false) history.pushState({ pageId }, "", "#" + pageId);
+    else history.replaceState({ pageId }, "", "#" + pageId);
   }
 }
 
@@ -1228,10 +1326,7 @@ function setupNavigation() {
   });
 
   document.querySelector("#topbar-notifications")?.addEventListener("click", () => {
-    navigateTo("overview");
-    const activity = document.querySelector(".activity-center");
-    if (activity instanceof HTMLDetailsElement) activity.open = true;
-    document.querySelector(".activity-center")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    navigateTo("activity");
   });
   document.querySelector("#topbar-settings")?.addEventListener("click", () => {
     navigateTo("settings");
@@ -1239,25 +1334,27 @@ function setupNavigation() {
 
   const menuButton = document.querySelector(".menu-button");
   const sidebar = document.querySelector("#sidebar");
-
   const backdrop = document.querySelector("#sidebar-backdrop");
-  if (menuButton && sidebar) {
-    menuButton.addEventListener("click", () => {
-      const isOpen = sidebar.classList.toggle("open");
-      document.body.classList.toggle("navigation-open", isOpen);
-      menuButton.setAttribute("aria-expanded", String(isOpen));
-    });
-  }
+
+  setSidebarNavigationOpen(false);
+  menuButton?.addEventListener("click", () => {
+    const isOpen = menuButton.getAttribute("aria-expanded") !== "true";
+    setSidebarNavigationOpen(isOpen);
+  });
   backdrop?.addEventListener("click", () => {
-    sidebar?.classList.remove("open");
-    document.body.classList.remove("navigation-open");
-    menuButton?.setAttribute("aria-expanded", "false");
+    setSidebarNavigationOpen(false, true);
   });
   document.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
-    sidebar?.classList.remove("open");
-    document.body.classList.remove("navigation-open");
-    menuButton?.setAttribute("aria-expanded", "false");
+    if (event.key !== "Escape" || !sidebar?.classList.contains("open")) return;
+    setSidebarNavigationOpen(false, true);
+  });
+  window.addEventListener("resize", () => {
+    const isOpen = sidebar?.classList.contains("open") || false;
+    if (!window.matchMedia("(max-width: 760px)").matches) {
+      setSidebarNavigationOpen(false);
+    } else {
+      setSidebarNavigationOpen(isOpen);
+    }
   });
 
   document.querySelectorAll(".mobile-tab[data-page]").forEach(link => {
@@ -1267,18 +1364,24 @@ function setupNavigation() {
     });
   });
 
-  window.addEventListener("hashchange", () => {
+  const restoreRouteFromHistory = () => {
     const pageId = location.hash.slice(1);
     const page = document.getElementById(pageId);
-
-    if (page?.classList.contains("page")) {
-      navigateTo(pageId);
-    }
-  });
+    if (page?.classList.contains("page")) navigateTo(pageId, { history: false });
+  };
+  window.addEventListener("popstate", restoreRouteFromHistory);
+  window.addEventListener("hashchange", restoreRouteFromHistory);
 }
 
+let cloudGoalsLoadVersion = 0;
 async function loadCloudGoalsForWorkspace(businessId) {
+  const requestVersion = ++cloudGoalsLoadVersion;
   const cloud = window.BusinessFlowCloud?.getState?.();
+  const isCurrent = () => {
+    const latest = window.BusinessFlowCloud?.getState?.();
+    return requestVersion === cloudGoalsLoadVersion &&
+      latest?.signedIn && latest.apiConnected && latest.businessId === businessId;
+  };
   goals = [];
   cloudGoalWorkspaceId = null;
   renderGoals();
@@ -1291,8 +1394,7 @@ async function loadCloudGoalsForWorkspace(businessId) {
     preserveLegacyBackup(STORAGE_KEY, LOCAL_GOALS_BACKUP_KEY);
     updateLegacyImportControls();
     const records = await window.BusinessFlowCloud.loadGoals(businessId);
-    const latest = window.BusinessFlowCloud?.getState?.();
-    if (!latest?.signedIn || !latest.apiConnected || latest.businessId !== businessId) return;
+    if (!isCurrent()) return;
     goals = records.filter(record =>
       record && typeof record.id === "string" && typeof record.title === "string" &&
       Number.isFinite(Number(record.current_value)) && Number(record.current_value) >= 0 &&
@@ -1305,7 +1407,7 @@ async function loadCloudGoalsForWorkspace(businessId) {
     renderGoals();
     updateStorageStatus();
   } catch (error) {
-    if (window.BusinessFlowCloud?.getState?.()?.businessId !== businessId) return;
+    if (!isCurrent()) return;
     console.error("BusinessFlow cloud goals could not load:", error);
     goals = [];
     cloudGoalWorkspaceId = null;
@@ -1337,7 +1439,7 @@ async function importLocalGoalsToCloud() {
   if (!confirm("Import " + localRecords.length + " browser goal(s) into the selected business? Existing cloud goals with the same name will be skipped. Your local backup will be kept.")) return;
 
   try {
-    const remote = await window.BusinessFlowCloud.loadGoals(cloud.businessId);
+    const remote = await withBusinessFlowLoading(() => window.BusinessFlowCloud.loadGoals(cloud.businessId), "Checking existing business goals…");
     const existingTitles = new Set(remote.map(item => String(item.title).trim().toLowerCase()));
     let imported = 0, skipped = 0;
     for (const local of localRecords) {
@@ -1345,7 +1447,7 @@ async function importLocalGoalsToCloud() {
         skipped++;
         continue;
       }
-      await window.BusinessFlowCloud.createGoal(cloud.businessId, local);
+      await withBusinessFlowLoading(() => window.BusinessFlowCloud.createGoal(cloud.businessId, local), "Importing business goals…");
       existingTitles.add(local.title.trim().toLowerCase());
       imported++;
     }
@@ -1557,59 +1659,83 @@ function renderAnalyticsRevenueTrend(result) {
     : "Imported snapshot only. A trend requires verified date and revenue mappings.";
 }
 
+function renderOverviewRecommendation() {
+  const root = document.querySelector("#overview-recommendation");
+  const warning = document.querySelector("#overview-currency-warning");
+  const result = latestBusinessInsights;
+  const insights = Array.isArray(result?.insights) ? result.insights : [];
+  const preferredTypes = ["customers", "revenue", "mapping", "product_mix", "product", "goals", "experiments", "coverage"];
+  const item = preferredTypes.map(type => insights.find(insight => insight.type === type)).find(Boolean) || insights[0];
+  if (root) {
+    root.innerHTML = item
+      ? '<article class="overview-recommendation"><strong>' + escapeHTML(item.title || "Business recommendation") +
+        '</strong><p>' + escapeHTML(item.summary || "Review the available business evidence.") +
+        '</p><p class="insight-action"><b>Next step:</b> ' + escapeHTML(item.recommendedAction || "Review the underlying business records.") +
+        '</p><small><b>Evidence:</b> ' + escapeHTML(item.evidence || "No supporting records available.") + '</small></article>'
+      : '<p class="empty-state">No verified recommendation is available yet. Import business records or connect a supported data source.</p>';
+  }
+  const currencyNote = (result?.dataQuality?.notes || []).find(note => /mapped amount column indicates|source currency/i.test(String(note)));
+  if (warning) {
+    warning.hidden = !currencyNote;
+    warning.textContent = currencyNote ? "Currency check required: " + currencyNote : "";
+  }
+}
+
 function renderBusinessInsights() {
-  const overview = document.querySelector("#overview-insights");
   const analytics = document.querySelector("#analytics-insights");
-  const status = document.querySelector("#overview-intelligence-status");
   const result = latestBusinessInsights;
   renderDashboardMetrics(result);
   renderAnalyticsRevenueTrend(result);
+  renderOverviewRecommendation();
   if (!result) {
-    if (overview) overview.innerHTML = '<p class="empty-state">Select a workspace to generate your first business analysis.</p>';
     if (analytics) analytics.innerHTML = '<p class="empty-state">Select a workspace to generate verified business insights.</p>';
-    if (status) status.textContent = "Waiting for a selected workspace.";
     renderWorkspacePulse();
     renderAnalyticsDataReadiness();
     return;
   }
   const coverage = result.coverage || {};
-  if (status) status.textContent = result.engine === "businessflow_rules_v1"
-    ? coverage.recordsAnalysed + " records analysed · " + coverage.datasetCount + " datasets · Evidence-based rules engine"
-    : "Business analysis";
   const markup = (result.insights || []).map(item => {
     const priority = item.priority === "high" ? "Priority" : item.priority === "low" ? "Monitor" : "Insight";
     return '<article class="insight-item"><div class="insight-item-top"><span class="insight-type">' + escapeHTML(priority) + '</span><strong>' + escapeHTML(item.title) + '</strong></div><p>' + escapeHTML(item.summary) + '</p><small><b>Evidence:</b> ' + escapeHTML(item.evidence || "No supporting records") + '</small><p class="insight-action"><b>Recommended next step:</b> ' + escapeHTML(item.recommendedAction) + '</p></article>';
   }).join("");
   const content = markup || '<p class="empty-state">No recommendations are available yet.</p>';
-  if (overview) overview.innerHTML = content;
   if (analytics) analytics.innerHTML = content;
   renderWorkspacePulse();
   renderAnalyticsDataReadiness();
   renderGreyWorkspaceBrief();
 }
+let businessInsightsLoadVersion = 0;
 async function loadBusinessInsights(businessId) {
+  const requestVersion = ++businessInsightsLoadVersion;
   const cloud = window.BusinessFlowCloud;
+  const status = document.querySelector("#overview-intelligence-status");
+  const isCurrent = () => {
+    const latest = cloud?.getState?.();
+    return requestVersion === businessInsightsLoadVersion &&
+      latest?.signedIn && latest?.apiConnected && latest?.businessId === businessId;
+  };
   if (!businessId || !cloud?.getState?.().signedIn || !cloud?.getState?.().apiConnected || typeof cloud.loadInsights !== "function") {
     latestBusinessInsights = null;
     renderBusinessInsights();
     renderGreyWorkspaceBrief();
     return;
   }
-  const status = document.querySelector("#overview-intelligence-status");
   if (status) status.textContent = "Analysing your business records…";
   try {
     const result = await cloud.loadInsights(businessId);
-    if (cloud.getBusinessId() !== businessId) return;
+    if (!isCurrent()) return;
     latestBusinessInsights = result;
     renderBusinessInsights();
     renderGreyWorkspaceBrief();
   } catch (error) {
+    if (!isCurrent()) return;
     latestBusinessInsights = null;
     if (status) status.textContent = error.message || "Business intelligence could not load.";
     renderBusinessInsights();
     renderGreyWorkspaceBrief();
   }
 }
+
 function updateWorkspaceIdentity(state = {}) {
   const name = String(state.businessName || "").trim();
   const signedIn = Boolean(state.signedIn);
@@ -1648,14 +1774,20 @@ function updateWorkspaceIdentity(state = {}) {
 window.addEventListener("businessflow:cloud-state", event => {
   const state = event.detail ?? {};
   updateWorkspaceIdentity(state);
-  if (!state.signedIn || !state.apiConnected) {
+  if (!state.signedIn || !state.apiConnected || !state.businessId) {
+    cloudGoalsLoadVersion++;
+    cloudExperimentsLoadVersion++;
+    cloudMemoriesLoadVersion++;
     cloudGoalWorkspaceId = null;
     cloudExperimentWorkspaceId = null;
-    loadGoals(); loadExperiments();
-    renderGoals(); renderExperiments();
-  } else if (state.businessId) {
-    void loadCloudGoalsForWorkspace(state.businessId);
-    void loadCloudExperimentsForWorkspace(state.businessId);
+    cloudMemoryWorkspaceId = null;
+    loadGoals();
+    loadExperiments();
+    memories = [];
+    renderGoals();
+    renderExperiments();
+    renderMemories();
+    updateStorageStatus();
   }
 });
 window.addEventListener("businessflow:import-local-goals-requested", () => {
@@ -1665,33 +1797,109 @@ window.addEventListener("businessflow:import-local-experiments-requested", () =>
   void importLocalExperimentsToCloud();
 });
 
-/* ---------- Branded loading experience ---------- */
+/* ---------- Shared BusinessFlow loading manager ---------- */
 function initializeBusinessFlowLoading() {
   const boot = document.querySelector("#bf-loading-screen");
   const action = document.querySelector("#bf-action-loading");
   const message = document.querySelector("#bf-action-loading-message");
+  const active = new Map();
+  let nextToken = 0;
+  let revealTimer = null;
   let bootFinished = false;
+
   const finishBoot = () => {
     if (bootFinished) return;
     bootFinished = true;
     boot?.classList.add("is-leaving");
     window.setTimeout(() => boot?.remove(), 350);
   };
-  // Auth emits cloud-state after its initial session check. Keep a hard timeout
-  // so a network/auth failure can never leave the app covered indefinitely.
-  window.addEventListener("businessflow:cloud-state", finishBoot, { once: true });
-  window.setTimeout(finishBoot, 6500);
-  window.BusinessFlowLoading = {
-    show(text = "Working on your workspace…") {
-      if (message) message.textContent = text;
-      action?.classList.add("is-visible");
-      action?.setAttribute("aria-hidden", "false");
-    },
-    hide() {
+
+  const syncOverlay = () => {
+    if (!active.size) {
+      if (revealTimer !== null) {
+        window.clearTimeout(revealTimer);
+        revealTimer = null;
+      }
       action?.classList.remove("is-visible");
       action?.setAttribute("aria-hidden", "true");
+      return;
+    }
+
+    if (revealTimer !== null || action?.classList.contains("is-visible")) return;
+    revealTimer = window.setTimeout(() => {
+      revealTimer = null;
+      if (!active.size) return;
+      const latest = Array.from(active.values()).at(-1);
+      if (message) message.textContent = latest?.message || "Working on your workspace…";
+      action?.classList.add("is-visible");
+      action?.setAttribute("aria-hidden", "false");
+    }, 200);
+  };
+
+  const begin = (options = {}) => {
+    const token = ++nextToken;
+    active.set(token, {
+      message: typeof options === "string"
+        ? options
+        : (options.message || "Working on your workspace…")
+    });
+    syncOverlay();
+    return token;
+  };
+
+  const end = token => {
+    if (token === undefined || token === null) {
+      const oldest = active.keys().next();
+      if (!oldest.done) active.delete(oldest.value);
+    } else {
+      active.delete(token);
+    }
+    syncOverlay();
+  };
+
+  const run = async (task, options = {}) => {
+    const token = begin(options);
+    try {
+      return await (typeof task === "function" ? task() : task);
+    } finally {
+      end(token);
     }
   };
+
+  const runButton = async (button, task, options = {}) => {
+    if (!(button instanceof HTMLButtonElement)) return run(task, options);
+    if (button.dataset.bfBusy === "true") return;
+    const wasDisabled = button.disabled;
+    const originalHTML = button.innerHTML;
+    button.dataset.bfBusy = "true";
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    if (options.buttonLabel) button.textContent = options.buttonLabel;
+    try {
+      return await run(task, options);
+    } finally {
+      button.innerHTML = originalHTML;
+      button.disabled = wasDisabled;
+      button.removeAttribute("aria-busy");
+      delete button.dataset.bfBusy;
+    }
+  };
+
+  // Authentication emits cloud-state after its initial session check. The
+  // timeout remains a fail-safe so a failed auth/network request cannot trap
+  // the user behind the startup screen.
+  window.addEventListener("businessflow:cloud-state", finishBoot, { once: true });
+  window.setTimeout(finishBoot, 6500);
+
+  window.BusinessFlowLoading = Object.freeze({
+    begin,
+    end,
+    run,
+    runButton,
+    show: begin,
+    hide: end,
+    get activeCount() { return active.size; }
+  });
 }
 
 /* ---------- Start the app ---------- */
@@ -1924,7 +2132,7 @@ async function loadSavedImports(){
   if(!cloud?.signedIn||!cloud?.apiConnected||!cloud?.businessId){list.innerHTML='<p class="empty-state">Sign in, connect to the BusinessFlow API, and select a business workspace to view saved datasets.</p>';status.textContent="";importedDatasets=[];return;}
   status.textContent="Loading saved datasets…";
   try{
-    const result=await window.BusinessFlowCloud.request("/api/business-intelligence/imports?business_id="+encodeURIComponent(cloud.businessId));
+    const result=await withBusinessFlowLoading(() => window.BusinessFlowCloud.request("/api/business-intelligence/imports?business_id="+encodeURIComponent(cloud.businessId)), "Refreshing saved datasets…");
     importedDatasets=Array.isArray(result.imports)?result.imports:[];list.replaceChildren();
     if(!importedDatasets.length){const empty=document.createElement("p");empty.className="empty-state";empty.textContent="No datasets imported yet. Choose a file above to get started.";list.append(empty);}
     importedDatasets.forEach(item=>{const row=document.createElement("div");row.className="record-item import-record";const content=document.createElement("div");content.className="record-content";const title=document.createElement("strong");title.textContent=item.name;const detail=document.createElement("p");detail.textContent=item.source_filename+" · "+item.row_count+" rows · "+new Date(item.created_at).toLocaleString();content.append(title,detail);const button=document.createElement("button");button.className="small-button";button.type="button";button.textContent="View data";button.dataset.importId=item.id;row.append(content,button);list.append(row);});
@@ -1956,7 +2164,7 @@ async function viewSavedImport(id){
   const cloud=window.BusinessFlowCloud?.getState?.(),panel=document.querySelector("#saved-import-detail");if(!cloud?.businessId||!panel)return;
   panel.hidden=false;panel.textContent="Loading dataset…";
   try{
-    const result=await window.BusinessFlowCloud.request("/api/business-intelligence/imports/"+encodeURIComponent(id)+"?business_id="+encodeURIComponent(cloud.businessId)),dataset=result.import;
+    const result=await withBusinessFlowLoading(() => window.BusinessFlowCloud.request("/api/business-intelligence/imports/"+encodeURIComponent(id)+"?business_id="+encodeURIComponent(cloud.businessId)), "Opening your saved dataset…"),dataset=result.import;
     panel.replaceChildren();const title=document.createElement("h3");title.textContent=dataset.name;const meta=document.createElement("p");meta.textContent=dataset.row_count+" rows · "+dataset.columns.length+" columns · "+dataset.source_filename;
     const analysis=buildDatasetReadout(dataset);const analysisPanel=document.createElement("section");analysisPanel.className="dataset-readout";const analysisTitle=document.createElement("h4");analysisTitle.textContent="BusinessFlow data readout";analysisPanel.append(analysisTitle);const analysisNote=document.createElement("p");analysisNote.className="muted";analysisNote.textContent="Calculated from your saved records and column mapping. These are summaries, not invented forecasts.";analysisPanel.append(analysisNote);const cards=document.createElement("div");cards.className="dataset-readout-grid";analysis.cards.forEach(item=>{const card=document.createElement("article");card.className="dataset-readout-card";const label=document.createElement("span");label.textContent=item.label;const value=document.createElement("strong");value.textContent=item.value;card.append(label,value);cards.append(card);});analysisPanel.append(cards);if(analysis.notes.length){const list=document.createElement("ul");analysis.notes.forEach(note=>{const li=document.createElement("li");li.textContent=note;list.append(li);});analysisPanel.append(list);}panel.append(analysisPanel);const wrap=document.createElement("div");wrap.className="import-preview-wrap";const table=document.createElement("table");table.className="import-preview-table";const thead=document.createElement("thead"),tr=document.createElement("tr");
     dataset.columns.forEach(c=>{const th=document.createElement("th");th.textContent=c;tr.append(th);});thead.append(tr);const tbody=document.createElement("tbody");
@@ -1996,7 +2204,7 @@ function setupDataImport(){
     pendingImport=null;
     review.hidden=true;
     fileStatus.textContent="File selected: "+file.name+". Reading file…";
-    window.BusinessFlowLoading?.show("Reading and checking your file…");
+    const loadingToken = window.BusinessFlowLoading?.begin({ message: "Reading and checking your file…" });
     try{
       pendingImport=await readImportFile(file);
       pendingImport.filename=file.name;
@@ -2009,7 +2217,7 @@ function setupDataImport(){
       fileStatus.textContent="Could not read "+file.name+": "+(error.message||"Unsupported or invalid file.");
     }finally{
       processingFile=null;
-      window.BusinessFlowLoading?.hide();
+      window.BusinessFlowLoading?.end(loadingToken);
     }
   };
   input.addEventListener("change",handleSelectedFile);
@@ -2036,12 +2244,12 @@ function setupDataImport(){
     if(!cloud?.signedIn||!cloud?.apiConnected||!cloud?.businessId){status.textContent="Sign in and select a connected business workspace before saving.";return;}
     button.disabled=true;
     status.textContent="Validating and saving the reviewed dataset…";
-    window.BusinessFlowLoading?.show("Adding your dataset and updating business intelligence…");
+    const loadingToken = window.BusinessFlowLoading?.begin({ message: "Adding your dataset and updating business intelligence…" });
     try{
       const mapping=currentImportMapping();
       const name=document.querySelector("#import-dataset-name").value.trim();
       if(!name)throw Error("Enter a name for this dataset.");
-      const result=await window.BusinessFlowCloud.request("/api/business-intelligence/imports",{method:"POST",body:JSON.stringify({business_id:cloud.businessId,name,source_filename:pendingImport.filename,columns:pendingImport.columns,column_mapping:mapping,rows:pendingImport.rows})});
+      const result=await withBusinessFlowLoading(() => window.BusinessFlowCloud.request("/api/business-intelligence/imports",{method:"POST",body:JSON.stringify({business_id:cloud.businessId,name,source_filename:pendingImport.filename,columns:pendingImport.columns,column_mapping:mapping,rows:pendingImport.rows})}), "Saving your dataset…");
       status.textContent="Added "+result.import.row_count+" rows to this business workspace.";
       recordActivity("dataset_imported", "Dataset imported", result.import.row_count + " rows added to the workspace", result.import.id || "");
       showToast("Dataset added to BusinessFlow.");
@@ -2052,7 +2260,7 @@ function setupDataImport(){
       navigateTo("overview");
       status.textContent="Dataset added. Your BusinessFlow dashboard has been updated with the available findings.";
     }catch(error){status.textContent=error.message||"Import failed. Your file remains on this device.";}
-    finally{button.disabled=false;window.BusinessFlowLoading?.hide();}
+    finally{button.disabled=false;window.BusinessFlowLoading?.end(loadingToken);}
   });
   document.querySelector("#imports-refresh")?.addEventListener("click",loadSavedImports);
   document.querySelector("#saved-imports-list")?.addEventListener("click",event=>{const button=event.target.closest("[data-import-id]");if(button)viewSavedImport(button.dataset.importId);});
@@ -2070,14 +2278,11 @@ document.querySelector("#grey-refresh-brief")?.addEventListener("click", async e
     renderGreyWorkspaceBrief();
     return;
   }
-  button.disabled = true;
   const status = document.querySelector("#grey-brief-status");
   if (status) status.textContent = "Refreshing verified business context…";
-  try {
-    await loadBusinessInsights(cloud.businessId);
-  } finally {
-    button.disabled = false;
-  }
+  const refreshTask = () => loadBusinessInsights(cloud.businessId);
+  if (window.BusinessFlowLoading) await window.BusinessFlowLoading.runButton(button, refreshTask, { message: "Refreshing Grey’s business briefing…", buttonLabel: "Refreshing…" });
+  else await refreshTask();
 });
 
 function initializeBusinessFlowChat() {
@@ -2126,8 +2331,16 @@ function initializeBusinessFlowChat() {
     messages.scrollTop = messages.scrollHeight;
   }
 
+  let conversationLoadVersion = 0;
   async function loadConversations(keepActive = true) {
+    const requestVersion = ++conversationLoadVersion;
     const current = state();
+    const isCurrent = () => {
+      const latest = state();
+      return requestVersion === conversationLoadVersion &&
+        latest.signedIn && latest.apiConnected &&
+        latest.businessId === current.businessId;
+    };
     if (!current.signedIn || !current.apiConnected || !current.businessId) {
       conversations = [];
       activeConversationId = null;
@@ -2139,22 +2352,28 @@ function initializeBusinessFlowChat() {
     setStatus("Loading your saved conversations…");
     try {
       const result = await api().request("/api/business-intelligence/conversations?business_id=" + encodeURIComponent(current.businessId));
+      if (!isCurrent()) return;
       conversations = Array.isArray(result.conversations) ? result.conversations : [];
       if (!keepActive || !conversations.some(item => item.id === activeConversationId)) {
         activeConversationId = conversations[0]?.id ?? null;
       }
       renderList();
-      if (activeConversationId) await loadMessages(activeConversationId);
+      if (activeConversationId) await loadMessages(activeConversationId, current.businessId);
       else renderMessages([]);
-      setStatus("Grey conversation history is saved to this business workspace.");
+      if (isCurrent()) setStatus("Grey conversation history is saved to this business workspace.");
     } catch (error) {
+      if (!isCurrent()) return;
       setStatus(error.message || "Could not load conversation history.");
     }
   }
 
-  async function loadMessages(conversationId) {
+  async function loadMessages(conversationId, businessId = state().businessId) {
+    const requestVersion = conversationLoadVersion;
     const result = await api().request("/api/business-intelligence/conversations/" + encodeURIComponent(conversationId) + "/messages");
-    if (activeConversationId === conversationId) renderMessages(Array.isArray(result.messages) ? result.messages : []);
+    const latest = state();
+    if (requestVersion !== conversationLoadVersion || latest.businessId !== businessId ||
+        !latest.signedIn || !latest.apiConnected || activeConversationId !== conversationId) return;
+    renderMessages(Array.isArray(result.messages) ? result.messages : []);
   }
 
   async function createConversation() {
@@ -2167,10 +2386,13 @@ function initializeBusinessFlowChat() {
     busy = true;
     newButton.disabled = true;
     try {
-      const result = await api().request("/api/business-intelligence/conversations", {
+      const createTask = () => api().request("/api/business-intelligence/conversations", {
         method: "POST",
         body: JSON.stringify({ business_id: current.businessId, title: "New conversation" })
       });
+      const result = window.BusinessFlowLoading
+        ? await window.BusinessFlowLoading.runButton(newButton, createTask, { message: "Creating a Grey conversation…", buttonLabel: "Creating…" })
+        : await createTask();
       activeConversationId = result.conversation.id;
       conversations.unshift(result.conversation);
       renderList();
@@ -2221,7 +2443,7 @@ function initializeBusinessFlowChat() {
     const previous = input.value;
     input.value = "";
     setStatus("Grey is reviewing your workspace…");
-    try {
+    const sendTask = async () => {
       const result = await api().request("/api/business-intelligence/conversations/" + encodeURIComponent(activeConversationId) + "/messages", {
         method: "POST",
         body: JSON.stringify({ content, client_message_id: clientMessageId })
@@ -2235,6 +2457,10 @@ function initializeBusinessFlowChat() {
       pendingClientMessageId = null;
       pendingClientMessageContent = null;
       setStatus(result.replayed ? "Previous response restored safely." : "Saved to your business workspace.");
+    };
+    try {
+      if (window.BusinessFlowLoading) await window.BusinessFlowLoading.runButton(send, sendTask, { message: "Grey is working on your message…", buttonLabel: "Sending…" });
+      else await sendTask();
     } catch (error) {
       input.value = previous;
       setStatus(error.message || "Message could not be saved. Your text is still here so you can retry.");
@@ -2248,7 +2474,6 @@ function initializeBusinessFlowChat() {
 
   newButton.addEventListener("click", createConversation);
   window.addEventListener("businessflow:cloud-state", () => { void loadConversations(false); });
-  window.addEventListener("businessflow:workspace-changed", () => { void loadConversations(false); });
   void loadConversations(false);
 }
 
@@ -2378,8 +2603,17 @@ function initializeBusinessFlowBilling() {
     entitlementsWrap.hidden = false;
   }
 
+  let billingLoadVersion = 0;
   async function loadBilling() {
+    const requestVersion = ++billingLoadVersion;
     const current = state();
+    const isCurrent = () => {
+      const latest = state();
+      return requestVersion === billingLoadVersion &&
+        latest.signedIn === current.signedIn &&
+        latest.apiConnected === current.apiConnected &&
+        latest.businessId === current.businessId;
+    };
     if (!current.signedIn || !current.apiConnected || !current.businessId || typeof api() !== "function") {
       currentPlan.textContent = "Starter";
       currentStatus.textContent = "Sign in and select a connected business workspace to view its billing status.";
@@ -2401,7 +2635,7 @@ function initializeBusinessFlowBilling() {
         api()("/api/billing/subscription?business_id=" + businessId),
         api()("/api/billing/entitlements?business_id=" + businessId)
       ]);
-      if (state().businessId !== current.businessId) return;
+      if (!isCurrent()) return;
 
       plans = Array.isArray(planResult.plans) ? planResult.plans : [];
       subscription = subscriptionResult.subscription ?? null;
@@ -2426,8 +2660,12 @@ function initializeBusinessFlowBilling() {
       renderEntitlements(entitlementResult.entitlements);
       setFeedback(plans.length ? "Billing details are up to date for " + (current.businessName || "this workspace") + "." : "No paid plans are active yet. Starter remains available.");
     } catch (error) {
+      if (!isCurrent()) return;
       plans = [];
+      subscription = null;
+      portalButton.hidden = true;
       renderPlans();
+      renderEntitlements([]);
       setFeedback(error.message || "Could not load billing details. Try again shortly.", true);
     }
   }
@@ -2439,11 +2677,11 @@ function initializeBusinessFlowBilling() {
     button.disabled = true;
     setFeedback("Preparing secure Stripe Checkout…");
     try {
-      const result = await api()("/api/billing/checkout", {
+      const result = await withBusinessFlowLoading(() => api()("/api/billing/checkout", {
         method: "POST",
         headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({ business_id: current.businessId, plan_key: planKey, currency: price.currency, billing_interval: price.billing_interval })
-      });
+      }), "Preparing secure checkout…");
       if (!result.checkout_url || !/^https:\/\/checkout\.stripe\.com\//i.test(result.checkout_url)) {
         throw new Error("Stripe did not return a valid Checkout URL.");
       }
@@ -2462,14 +2700,18 @@ function initializeBusinessFlowBilling() {
     portalButton.disabled = true;
     setFeedback("Opening Stripe's secure billing portal…");
     try {
-      const result = await api()("/api/billing/portal", {
-        method: "POST",
-        body: JSON.stringify({ business_id: current.businessId })
-      });
-      if (!result.portal_url || !/^https:\/\/billing\.stripe\.com\//i.test(result.portal_url)) {
-        throw new Error("Stripe did not return a valid billing portal URL.");
-      }
-      window.location.assign(result.portal_url);
+      const openPortal = async () => {
+        const result = await api()("/api/billing/portal", {
+          method: "POST",
+          body: JSON.stringify({ business_id: current.businessId })
+        });
+        if (!result.portal_url || !/^https:\/\/billing\.stripe\.com\//i.test(result.portal_url)) {
+          throw new Error("Stripe did not return a valid billing portal URL.");
+        }
+        window.location.assign(result.portal_url);
+      };
+      if (window.BusinessFlowLoading) await window.BusinessFlowLoading.runButton(portalButton, openPortal, { message: "Opening secure billing portal…", buttonLabel: "Opening…" });
+      else await openPortal();
     } catch (error) {
       setFeedback(error.message || "Could not open the billing portal.", true);
       busy = false;
@@ -2478,7 +2720,6 @@ function initializeBusinessFlowBilling() {
   });
 
   window.addEventListener("businessflow:cloud-state", () => { void loadBilling(); });
-  window.addEventListener("businessflow:workspace-changed", () => { void loadBilling(); });
   void loadBilling();
 }
 
