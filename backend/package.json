@@ -11,7 +11,8 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test",
-    "test:browser": "playwright test --config=playwright.config.js"
+    "test:browser": "playwright test --config=playwright.config.js",
+    "test:sql": "bash test/sql/run-businessflow-conversation-migrations.sh"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.0",
