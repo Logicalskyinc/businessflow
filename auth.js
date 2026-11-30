@@ -95,7 +95,7 @@ async function apiRequest(path, options = {}) {
   if (!base) throw new Error("The BusinessFlow backend URL is not configured yet.");
 
   const {
-    timeoutMs = 15000,
+    timeoutMs = 30000,
     signal: callerSignal,
     ...requestOptions
   } = options;
@@ -104,7 +104,7 @@ async function apiRequest(path, options = {}) {
   const timeout = window.setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, Math.max(1000, Number(timeoutMs) || 15000));
+  }, Math.max(1000, Number(timeoutMs) || 30000));
   const abortFromCaller = () => controller.abort();
   if (callerSignal?.aborted) controller.abort();
   else callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
