@@ -176,14 +176,16 @@ begin
     raise exception 'invalid_assistant_message' using errcode = '22023';
   end if;
 
-  select l.* into v_lease
-  from public.businessflow_conversation_processing_leases l
+  -- Atomically verify and extend the lease while acquiring its row lock.
+  -- This prevents expiry/reclaim between validation and the assistant INSERT.
+  update public.businessflow_conversation_processing_leases l
+  set lease_expires_at = clock_timestamp() + interval '30 seconds'
   where l.conversation_id = p_conversation_id
     and l.message_id = p_message_id
     and l.user_id = v_user_id
     and l.token = p_token
     and l.lease_expires_at > clock_timestamp()
-  for update;
+  returning l.* into v_lease;
 
   if not found then
     raise exception 'conversation_processing_lease_lost' using errcode = '55000';
