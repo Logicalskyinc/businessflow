@@ -1,6 +1,11 @@
 -- Enforce FIFO message processing and fence expired workers at reply commit time.
 -- This migration is additive to the initial processing-lease migration.
 
+-- The original conversation migration predates assistant_mode. Ensure clean installs
+-- have the same column/default already present in the current production schema.
+alter table public.businessflow_messages
+  add column if not exists assistant_mode text not null default 'businessflow';
+
 -- Assign a monotonically increasing sequence while holding the conversation row lock.
 -- Existing user messages are backfilled in their historical timestamp/ID order.
 alter table public.businessflow_conversations
