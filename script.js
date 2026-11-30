@@ -2296,15 +2296,138 @@ function initializeBusinessFlowChat() {
   const newButton = document.querySelector("#bf-new-conversation");
   if (!panel || !list || !messages || !form || !input || !send) return;
 
+  const PENDING_PREFIX = "businessflow_chat_pending_v1:";
   let conversations = [];
   let activeConversationId = null;
   let busy = false;
+  let refreshAfterSend = false;
   let pendingClientMessageId = null;
   let pendingClientMessageContent = null;
+  let displayedMessages = [];
   const api = () => window.BusinessFlowCloud;
   const state = () => api()?.getState?.() ?? {};
+  const stateUserId = () => state().userId ?? null;
+  let lastUserId = stateUserId();
+  let accountIdentityInitialized = Boolean(lastUserId);
   const setStatus = value => { if (status) status.textContent = value; };
-  const uuid = () => window.crypto?.randomUUID?.() || null;
+
+  function uuid() {
+    const cryptoApi = window.crypto;
+    if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+    if (!cryptoApi?.getRandomValues) return null;
+    const bytes = new Uint8Array(16);
+    cryptoApi.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0"));
+    return [
+      hex.slice(0, 4).join(""),
+      hex.slice(4, 6).join(""),
+      hex.slice(6, 8).join(""),
+      hex.slice(8, 10).join(""),
+      hex.slice(10, 16).join("")
+    ].join("-");
+  }
+
+  function pendingStorageKey(target = state(), conversationId = activeConversationId) {
+    if (!target.userId || !target.businessId || !conversationId) return null;
+    return PENDING_PREFIX + [target.userId, target.businessId, conversationId].join(":");
+  }
+
+  function clearPendingStorageForOtherUsers(userId) {
+    const ownPrefix = PENDING_PREFIX + userId + ":";
+    try {
+      for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+        const key = sessionStorage.key(index);
+        if (key?.startsWith(PENDING_PREFIX) && !key.startsWith(ownPrefix)) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    } catch (error) {
+      console.warn("BusinessFlow could not isolate pending chat drafts by account:", error);
+    }
+  }
+
+  function clearAllPendingStorage() {
+    try {
+      for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+        const key = sessionStorage.key(index);
+        if (key?.startsWith(PENDING_PREFIX)) sessionStorage.removeItem(key);
+      }
+    } catch (error) {
+      console.warn("BusinessFlow could not clear pending chat drafts:", error);
+    }
+    pendingClientMessageId = null;
+    pendingClientMessageContent = null;
+  }
+
+  function findPendingConversationId(target, items) {
+    if (!target.userId || !target.businessId) return null;
+    const prefix = PENDING_PREFIX + target.userId + ":" + target.businessId + ":";
+    try {
+      for (let index = 0; index < sessionStorage.length; index += 1) {
+        const key = sessionStorage.key(index);
+        if (!key?.startsWith(prefix)) continue;
+        const conversationId = key.slice(prefix.length);
+        if (items.some(item => item.id === conversationId)) return conversationId;
+      }
+    } catch (error) {
+      console.warn("BusinessFlow could not locate a pending chat draft:", error);
+    }
+    return null;
+  }
+
+  function persistPending(target, conversationId, clientMessageId, content) {
+    const key = pendingStorageKey(target, conversationId);
+    if (!key) return;
+    try {
+      sessionStorage.setItem(key, JSON.stringify({
+        clientMessageId,
+        content,
+        savedAt: Date.now()
+      }));
+    } catch (error) {
+      console.warn("BusinessFlow could not persist the pending chat message:", error);
+    }
+  }
+
+  function clearPending(target, conversationId, clientMessageId) {
+    const key = pendingStorageKey(target, conversationId);
+    if (key) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(key) || "null");
+        if (!saved || saved.clientMessageId === clientMessageId) sessionStorage.removeItem(key);
+      } catch (error) {
+        console.warn("BusinessFlow could not clear the confirmed chat message:", error);
+      }
+    }
+    if (pendingClientMessageId === clientMessageId) {
+      pendingClientMessageId = null;
+      pendingClientMessageContent = null;
+    }
+  }
+
+  function restorePending(target = state(), conversationId = activeConversationId) {
+    pendingClientMessageId = null;
+    pendingClientMessageContent = null;
+    const key = pendingStorageKey(target, conversationId);
+    if (!key) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key) || "null");
+      if (!saved || typeof saved.content !== "string" ||
+          typeof saved.clientMessageId !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(saved.clientMessageId)) {
+        if (saved) sessionStorage.removeItem(key);
+        return;
+      }
+      pendingClientMessageId = saved.clientMessageId;
+      pendingClientMessageContent = saved.content;
+      if (!input.value.trim()) input.value = saved.content;
+      setStatus("An unsent or unconfirmed message was restored. Retry it to safely continue.");
+    } catch (error) {
+      console.warn("BusinessFlow could not restore the pending chat message:", error);
+    }
+  }
 
   function renderList() {
     if (!conversations.length) {
@@ -2319,11 +2442,12 @@ function initializeBusinessFlowChat() {
   }
 
   function renderMessages(items) {
-    if (!items.length) {
+    displayedMessages = Array.isArray(items) ? items : [];
+    if (!displayedMessages.length) {
       messages.innerHTML = '<div class="bf-chat-empty"><strong>What should we work on?</strong><p>Ask a question about your business. I will use the records saved in this workspace.</p></div>';
       return;
     }
-    messages.innerHTML = items.map(item =>
+    messages.innerHTML = displayedMessages.map(item =>
       '<article class="bf-message ' + (item.role === "user" ? "user" : "assistant") + '"><span>' +
       (item.role === "user" ? "YOU" : "GREY") + '</span><p>' +
       formatText(item.content) + '</p></article>'
@@ -2333,7 +2457,10 @@ function initializeBusinessFlowChat() {
 
   let conversationLoadVersion = 0;
   async function loadConversations(keepActive = true) {
-    const requestVersion = ++conversationLoadVersion;
+    if (busy) {
+      refreshAfterSend = true;
+      return;
+    }
     const current = state();
     const isCurrent = () => {
       const latest = state();
@@ -2352,14 +2479,20 @@ function initializeBusinessFlowChat() {
     setStatus("Loading your saved conversations…");
     try {
       const result = await api().request("/api/business-intelligence/conversations?business_id=" + encodeURIComponent(current.businessId));
-      if (!isCurrent()) return;
+      if (stateUserId() !== current.userId || state().businessId !== current.businessId) return;
       conversations = Array.isArray(result.conversations) ? result.conversations : [];
       if (!keepActive || !conversations.some(item => item.id === activeConversationId)) {
-        activeConversationId = conversations[0]?.id ?? null;
+        activeConversationId = findPendingConversationId(current, conversations) ??
+          conversations[0]?.id ?? null;
       }
       renderList();
-      if (activeConversationId) await loadMessages(activeConversationId, current.businessId);
-      else renderMessages([]);
+      if (activeConversationId) {
+        await loadMessages(activeConversationId, current.businessId);
+        restorePending(current, activeConversationId);
+      } else {
+        renderMessages([]);
+        restorePending(current, null);
+      }
       if (isCurrent()) setStatus("Grey conversation history is saved to this business workspace.");
     } catch (error) {
       if (!isCurrent()) return;
@@ -2390,9 +2523,7 @@ function initializeBusinessFlowChat() {
         method: "POST",
         body: JSON.stringify({ business_id: current.businessId, title: "New conversation" })
       });
-      const result = window.BusinessFlowLoading
-        ? await window.BusinessFlowLoading.runButton(newButton, createTask, { message: "Creating a Grey conversation…", buttonLabel: "Creating…" })
-        : await createTask();
+      if (stateUserId() !== current.userId || state().businessId !== current.businessId) return;
       activeConversationId = result.conversation.id;
       conversations.unshift(result.conversation);
       renderList();
@@ -2404,6 +2535,10 @@ function initializeBusinessFlowChat() {
     } finally {
       busy = false;
       newButton.disabled = false;
+      if (refreshAfterSend) {
+        refreshAfterSend = false;
+        void loadConversations(true);
+      }
     }
   }
 
@@ -2413,70 +2548,119 @@ function initializeBusinessFlowChat() {
     activeConversationId = button.dataset.conversationId;
     renderList();
     renderMessages([]);
-    try { await loadMessages(activeConversationId); }
-    catch (error) { setStatus(error.message || "Could not load messages."); }
+    try {
+      await loadMessages(activeConversationId);
+      restorePending(state(), activeConversationId);
+    } catch (error) { setStatus(error.message || "Could not load messages."); }
   });
 
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const content = input.value.trim();
     if (!content || busy) return;
-    const current = state();
-    if (!current.signedIn || !current.apiConnected || !current.businessId) {
+    let current = state();
+    if (!current.signedIn || !current.apiConnected || !current.businessId || !current.userId) {
       setStatus("Sign in and select a business workspace before sending a message.");
       return;
     }
     if (!activeConversationId) await createConversation();
     if (!activeConversationId) return;
-    if (pendingClientMessageContent !== content) {
-      pendingClientMessageId = uuid();
-      pendingClientMessageContent = content;
-    }
-    const clientMessageId = pendingClientMessageId;
+    current = state();
+    if (!current.signedIn || !current.apiConnected || !current.businessId || !current.userId) return;
+
+    const conversationId = activeConversationId;
+    const clientMessageId = pendingClientMessageContent === content
+      ? pendingClientMessageId
+      : uuid();
     if (!clientMessageId) {
       setStatus("This browser cannot create a secure message ID. Update your browser and try again.");
       return;
     }
+    pendingClientMessageId = clientMessageId;
+    pendingClientMessageContent = content;
+    persistPending(current, conversationId, clientMessageId, content);
+
     busy = true;
     send.disabled = true;
     input.disabled = true;
+    newButton.disabled = true;
     const previous = input.value;
     input.value = "";
     setStatus("Grey is reviewing your workspace…");
     const sendTask = async () => {
-      const result = await api().request("/api/business-intelligence/conversations/" + encodeURIComponent(activeConversationId) + "/messages", {
+      const result = await api().request("/api/business-intelligence/conversations/" + encodeURIComponent(conversationId) + "/messages", {
         method: "POST",
+        timeoutMs: 45000,
         body: JSON.stringify({ content, client_message_id: clientMessageId })
       });
-      const items = await api().request("/api/business-intelligence/conversations/" + encodeURIComponent(activeConversationId) + "/messages");
-      renderMessages(items.messages || []);
-      const found = conversations.find(item => item.id === activeConversationId);
+      if (!result.assistant_message?.id || !result.user_message?.id) {
+        throw new Error("The server response did not confirm that Grey's reply was saved. Retry the same message.");
+      }
+
+      const merged = new Map(displayedMessages.map(item => [item.id, item]));
+      merged.set(result.user_message.id, result.user_message);
+      merged.set(result.assistant_message.id, result.assistant_message);
+      const immediateMessages = Array.from(merged.values()).sort((a, b) =>
+        new Date(a.created_at) - new Date(b.created_at)
+      );
+      if (activeConversationId === conversationId) renderMessages(immediateMessages);
+
+      const found = conversations.find(item => item.id === conversationId);
       if (found) found.updated_at = new Date().toISOString();
       conversations.sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
       renderList();
-      pendingClientMessageId = null;
-      pendingClientMessageContent = null;
+      clearPending(current, conversationId, clientMessageId);
       setStatus(result.replayed ? "Previous response restored safely." : "Saved to your business workspace.");
-    };
-    try {
-      if (window.BusinessFlowLoading) await window.BusinessFlowLoading.runButton(send, sendTask, { message: "Grey is working on your message…", buttonLabel: "Sending…" });
-      else await sendTask();
+
+      void loadMessages(conversationId).catch(error => {
+        if (activeConversationId === conversationId) {
+          setStatus("Reply saved. Conversation history refresh failed: " + (error.message || "network error"));
+        }
+      });
     } catch (error) {
-      input.value = previous;
+      const currentState = state();
+      input.value = currentState.userId === current.userId && currentState.businessId === current.businessId
+        ? previous
+        : "";
       setStatus(error.message || "Message could not be saved. Your text is still here so you can retry.");
     } finally {
       busy = false;
       send.disabled = false;
       input.disabled = false;
+      newButton.disabled = false;
       input.focus();
+      if (refreshAfterSend) {
+        refreshAfterSend = false;
+        void loadConversations(true);
+      }
     }
   });
 
   newButton.addEventListener("click", createConversation);
-  window.addEventListener("businessflow:cloud-state", () => { void loadConversations(false); });
+  const refreshOnCloudChange = () => {
+    if (busy) {
+      refreshAfterSend = true;
+      return;
+    }
+    void loadConversations(false);
+  };
+  const clearOnAccountChange = () => {
+    const nextUserId = stateUserId();
+    if (!accountIdentityInitialized && nextUserId) {
+      clearPendingStorageForOtherUsers(nextUserId);
+      lastUserId = nextUserId;
+      accountIdentityInitialized = true;
+    } else if (accountIdentityInitialized && nextUserId !== lastUserId) {
+      clearAllPendingStorage();
+      lastUserId = nextUserId;
+    }
+    refreshOnCloudChange();
+  };
+  window.addEventListener("businessflow:cloud-state", clearOnAccountChange);
+  window.addEventListener("businessflow:workspace-changed", refreshOnCloudChange);
+  window.addEventListener("businessflow:auth-state", clearOnAccountChange);
   void loadConversations(false);
 }
-
 
 function initializeBusinessFlowBilling() {
   const root = document.querySelector("#businessflow-billing");

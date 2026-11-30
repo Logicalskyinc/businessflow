@@ -3,14 +3,19 @@ import { requireAuthenticatedUser } from "../../middleware/require-authenticated
 import { GreyIntegrationError, sendMessageToGrey } from "./grey-client.js";
 import { buildBusinessInsights } from "./business-intelligence.analytics.js";
 
-export const conversationRouter = Router();
+export function createConversationRouter({
+  authenticate = requireAuthenticatedUser,
+  greySender = sendMessageToGrey,
+  workspaceContextBuilder = buildWorkspaceContext
+} = {}) {
+  const router = Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isUuid = value => typeof value === "string" && UUID.test(value);
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
-conversationRouter.use(requireAuthenticatedUser);
+router.use(authenticate);
 
-conversationRouter.get("/", async (req, res, next) => {
+router.get("/", async (req, res, next) => {
   try {
     if (!isUuid(req.query.business_id)) return res.status(400).json({ error: "invalid_business_id" });
     const { data, error } = await req.supabase.from("businessflow_conversations")
@@ -21,7 +26,7 @@ conversationRouter.get("/", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-conversationRouter.post("/", async (req, res, next) => {
+router.post("/", async (req, res, next) => {
   try {
     if (!isObject(req.body) || !isUuid(req.body.business_id)) {
       return res.status(400).json({ error: "invalid_business_id" });
@@ -36,7 +41,7 @@ conversationRouter.post("/", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-conversationRouter.get("/:conversationId/messages", async (req, res, next) => {
+router.get("/:conversationId/messages", async (req, res, next) => {
   try {
     if (!isUuid(req.params.conversationId)) return res.status(400).json({ error: "invalid_conversation_id" });
     const parsed = Number.parseInt(req.query.limit ?? "100", 10);
@@ -51,7 +56,7 @@ conversationRouter.get("/:conversationId/messages", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
-conversationRouter.post("/:conversationId/messages", async (req, res, next) => {
+router.post("/:conversationId/messages", async (req, res, next) => {
   try {
     const { conversationId } = req.params;
     const { content, client_message_id: clientMessageId } = req.body ?? {};
@@ -97,8 +102,40 @@ conversationRouter.post("/:conversationId/messages", async (req, res, next) => {
     if (replyLookupError) return next(replyLookupError);
     if (existingReply) return res.json({ user_message: userMessage, assistant_message: existingReply, replayed: true });
 
+    let processingToken = null;
     try {
-      const contextCandidate = await buildWorkspaceContext(req.supabase, conversation.business_id);
+      const { data: processingClaim, error: processingClaimError } = await req.supabase.rpc("businessflow_claim_conversation_message", {
+        p_conversation_id: conversationId,
+        p_message_id: userMessage.id,
+        p_user_id: req.user.id
+      });
+      if (processingClaimError) throw processingClaimError;
+
+      if (processingClaim?.status === "completed") {
+        const { data: completedReply, error: completedReplyError } = await req.supabase.from("businessflow_messages")
+          .select("id,conversation_id,role,content,created_at")
+          .eq("reply_to_message_id", userMessage.id).maybeSingle();
+        if (completedReplyError) throw completedReplyError;
+        if (completedReply) {
+          return res.json({ user_message: userMessage, assistant_message: completedReply, replayed: true });
+        }
+        throw new GreyIntegrationError("The completed conversation message could not be recovered. Retry shortly.", 503, true);
+      }
+
+      if (processingClaim?.status === "busy") {
+        throw new GreyIntegrationError(
+          "Another message is being processed for this conversation. Retry this message shortly.",
+          503,
+          true
+        );
+      }
+
+      if (processingClaim?.status !== "claimed" || !isUuid(processingClaim.token)) {
+        throw new GreyIntegrationError("Conversation processing state is invalid.", 502);
+      }
+      processingToken = processingClaim.token;
+
+      const contextCandidate = await workspaceContextBuilder(req.supabase, conversation.business_id);
       const { data: workspaceContext, error: contextError } = await req.supabase.rpc("businessflow_set_message_context", {
         p_message_id: userMessage.id,
         p_context: contextCandidate,
@@ -164,7 +201,7 @@ conversationRouter.post("/:conversationId/messages", async (req, res, next) => {
               throw new GreyIntegrationError("The original Grey initialization message cannot be recovered.", 503, true);
             }
 
-            const recovered = await sendMessageToGrey({
+            const recovered = await greySender({
               userId: req.user.id,
               businessId: conversation.business_id,
               message: firstMessage.content,
@@ -184,7 +221,7 @@ conversationRouter.post("/:conversationId/messages", async (req, res, next) => {
             }
             greyConversationId = recovered.conversationId;
           } else {
-            grey = await sendMessageToGrey({
+            grey = await greySender({
               userId: req.user.id,
               businessId: conversation.business_id,
               message: userMessage.content,
@@ -215,7 +252,7 @@ conversationRouter.post("/:conversationId/messages", async (req, res, next) => {
       // If we recovered a previous first turn, now process this turn against
       // the recovered Grey conversation using this turn's own idempotency key.
       if (!grey) {
-        grey = await sendMessageToGrey({
+        grey = await greySender({
           userId: req.user.id,
           businessId: conversation.business_id,
           message: userMessage.content,
@@ -252,10 +289,27 @@ conversationRouter.post("/:conversationId/messages", async (req, res, next) => {
         });
       }
       return next(error);
+    } finally {
+      if (processingToken) {
+        try {
+          const { error: releaseError } = await req.supabase.rpc("businessflow_release_conversation_message", {
+            p_conversation_id: conversationId,
+            p_token: processingToken,
+            p_user_id: req.user.id
+          });
+          if (releaseError) throw releaseError;
+        } catch (releaseError) {
+          console.error("BusinessFlow conversation processing lease could not be released:", releaseError);
+        }
+      }
     }
   } catch (error) { return next(error); }
 });
 
+  return router;
+}
+
+export const conversationRouter = createConversationRouter();
 
 function buildDatasetAnalysisReply(context) {
   const analysis = context.analysis || {};
