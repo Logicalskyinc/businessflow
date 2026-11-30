@@ -20,8 +20,11 @@ function createHarness({ greySender } = {}) {
     },
     messages: [],
     greyCalls: [],
-    activeLease: null
+    activeLease: null,
+    nextMessageNumber: 1
   };
+  const nextMessageId = () =>
+    "55555555-5555-4555-8555-" + String(state.nextMessageNumber++).padStart(12, "0");
 
   const supabase = {
     from(table) {
@@ -43,7 +46,7 @@ function createHarness({ greySender } = {}) {
             );
             if (duplicate) return { data: null, error: { code: "23505" } };
             const message = {
-              id: MESSAGE_ID,
+              id: nextMessageId(),
               ...payload,
               created_at: new Date().toISOString()
             };
@@ -94,7 +97,7 @@ function createHarness({ greySender } = {}) {
         if (existing) return { data: existing, error: null };
         const userMessage = state.messages.find(item => item.id === args.p_reply_to_message_id);
         const assistant = {
-          id: "66666666-6666-4666-8666-666666666666",
+          id: nextMessageId(),
           conversation_id: args.p_conversation_id,
           role: "assistant",
           content: args.p_content,
