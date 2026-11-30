@@ -102,7 +102,39 @@ router.post("/:conversationId/messages", async (req, res, next) => {
     if (replyLookupError) return next(replyLookupError);
     if (existingReply) return res.json({ user_message: userMessage, assistant_message: existingReply, replayed: true });
 
+    let processingToken = null;
     try {
+      const { data: processingClaim, error: processingClaimError } = await req.supabase.rpc("businessflow_claim_conversation_message", {
+        p_conversation_id: conversationId,
+        p_message_id: userMessage.id,
+        p_user_id: req.user.id
+      });
+      if (processingClaimError) throw processingClaimError;
+
+      if (processingClaim?.status === "completed") {
+        const { data: completedReply, error: completedReplyError } = await req.supabase.from("businessflow_messages")
+          .select("id,conversation_id,role,content,created_at")
+          .eq("reply_to_message_id", userMessage.id).maybeSingle();
+        if (completedReplyError) throw completedReplyError;
+        if (completedReply) {
+          return res.json({ user_message: userMessage, assistant_message: completedReply, replayed: true });
+        }
+        throw new GreyIntegrationError("The completed conversation message could not be recovered. Retry shortly.", 503, true);
+      }
+
+      if (processingClaim?.status === "busy") {
+        throw new GreyIntegrationError(
+          "Another message is being processed for this conversation. Retry this message shortly.",
+          503,
+          true
+        );
+      }
+
+      if (processingClaim?.status !== "claimed" || !isUuid(processingClaim.token)) {
+        throw new GreyIntegrationError("Conversation processing state is invalid.", 502);
+      }
+      processingToken = processingClaim.token;
+
       const contextCandidate = await workspaceContextBuilder(req.supabase, conversation.business_id);
       const { data: workspaceContext, error: contextError } = await req.supabase.rpc("businessflow_set_message_context", {
         p_message_id: userMessage.id,
@@ -257,6 +289,19 @@ router.post("/:conversationId/messages", async (req, res, next) => {
         });
       }
       return next(error);
+    } finally {
+      if (processingToken) {
+        try {
+          const { error: releaseError } = await req.supabase.rpc("businessflow_release_conversation_message", {
+            p_conversation_id: conversationId,
+            p_token: processingToken,
+            p_user_id: req.user.id
+          });
+          if (releaseError) throw releaseError;
+        } catch (releaseError) {
+          console.error("BusinessFlow conversation processing lease could not be released:", releaseError);
+        }
+      }
     }
   } catch (error) { return next(error); }
 });
