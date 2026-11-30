@@ -29,6 +29,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: businessflow_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d businessflow_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/businessflow_test
     defaults:
       run:
         working-directory: backend
@@ -46,6 +62,12 @@ jobs:
           node --check ../frontend-config.js
       - name: Install dependencies
         run: npm install
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
+      - name: Run PostgreSQL migration integration tests
+        run: npm run test:sql
       - name: Run backend tests
         run: npm test
       - name: Install Chromium for browser tests
