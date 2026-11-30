@@ -2387,7 +2387,10 @@ function initializeBusinessFlowChat() {
         }
       });
     } catch (error) {
-      input.value = previous;
+      const currentState = state();
+      input.value = currentState.userId === current.userId && currentState.businessId === current.businessId
+        ? previous
+        : "";
       setStatus(error.message || "Message could not be saved. Your text is still here so you can retry.");
     } finally {
       busy = false;
