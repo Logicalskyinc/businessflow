@@ -72,21 +72,13 @@ router.post("/:conversationId/messages", async (req, res, next) => {
     if (conversationError) return next(conversationError);
     if (!conversation) return res.status(404).json({ error: "conversation_not_found" });
 
-    let userMessage;
-    const { data: inserted, error: insertError } = await req.supabase.from("businessflow_messages")
-      .insert({
-        conversation_id: conversationId, created_by: req.user.id, role: "user",
-        content: content.trim(), client_message_id: clientMessageId, assistant_mode: "grey"
-      })
-      .select("id,conversation_id,role,content,created_at").single();
-    if (insertError?.code === "23505") {
-      const { data, error } = await req.supabase.from("businessflow_messages")
-        .select("id,conversation_id,role,content,created_at")
-        .eq("conversation_id", conversationId).eq("client_message_id", clientMessageId).maybeSingle();
-      if (error) return next(error);
-      userMessage = data;
-    } else if (insertError) return next(insertError);
-    else userMessage = inserted;
+    const { data: userMessage, error: enqueueError } = await req.supabase.rpc("businessflow_enqueue_conversation_message", {
+      p_conversation_id: conversationId,
+      p_client_message_id: clientMessageId,
+      p_content: content.trim(),
+      p_user_id: req.user.id
+    });
+    if (enqueueError) return next(enqueueError);
     if (!userMessage) return res.status(409).json({ error: "message_retry_conflict", retryable: true });
     if (userMessage.content !== content.trim()) {
       return res.status(409).json({
@@ -146,15 +138,27 @@ router.post("/:conversationId/messages", async (req, res, next) => {
         throw new GreyIntegrationError("Business workspace context could not be saved.", 503, true);
       }
 
+      const completeAssistantMessage = async answer => {
+        const { data, error } = await req.supabase.rpc("businessflow_complete_conversation_message", {
+          p_conversation_id: conversationId,
+          p_message_id: userMessage.id,
+          p_token: processingToken,
+          p_content: answer,
+          p_assistant_mode: userMessage.assistant_mode ?? "grey",
+          p_user_id: req.user.id
+        });
+        if (error?.code === "55000") {
+          throw new GreyIntegrationError("This message lost its processing lease. Retry it to safely recover the reply.", 503, true);
+        }
+        if (error) throw error;
+        if (!data?.id) throw new GreyIntegrationError("The assistant reply could not be committed. Retry this message.", 503, true);
+        processingToken = null;
+        return data;
+      };
+
       if (/\b(analy[sz](?:e|es|ed|ing|is)|based on (?:my )?(?:dataset|data)|analyse? (?:my )?(?:dataset|data))\b/i.test(userMessage.content)) {
         const answer = buildDatasetAnalysisReply(workspaceContext);
-        const { data: assistantMessage, error: assistantError } = await req.supabase.rpc("businessflow_append_assistant_message", {
-          p_conversation_id: conversationId,
-          p_reply_to_message_id: userMessage.id,
-          p_content: answer,
-          p_assistant_mode: "grey"
-        });
-        if (assistantError) throw assistantError;
+        const assistantMessage = await completeAssistantMessage(answer);
         const nextTitle = conversation.title === "New conversation" ? userMessage.content.slice(0, 80) : conversation.title;
         const { error: titleError } = await req.supabase.from("businessflow_conversations")
           .update({ title: nextTitle, updated_at: new Date().toISOString() }).eq("id", conversationId);
@@ -262,13 +266,7 @@ router.post("/:conversationId/messages", async (req, res, next) => {
         });
       }
 
-      const { data: assistantMessage, error: assistantError } = await req.supabase.rpc("businessflow_append_assistant_message", {
-        p_conversation_id: conversationId,
-        p_reply_to_message_id: userMessage.id,
-        p_content: grey.response,
-        p_assistant_mode: userMessage.assistant_mode ?? "grey"
-      });
-      if (assistantError) throw assistantError;
+      const assistantMessage = await completeAssistantMessage(grey.response);
 
       const nextTitle = conversation.title === "New conversation" ? userMessage.content.slice(0, 80) : conversation.title;
       const { error: titleError } = await req.supabase.from("businessflow_conversations")
