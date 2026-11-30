@@ -2617,6 +2617,16 @@ function initializeBusinessFlowChat() {
           setStatus("Reply saved. Conversation history refresh failed: " + (error.message || "network error"));
         }
       });
+    };
+    try {
+      if (window.BusinessFlowLoading) {
+        await window.BusinessFlowLoading.runButton(send, sendTask, {
+          message: "Grey is working on your message…",
+          buttonLabel: "Sending…"
+        });
+      } else {
+        await sendTask();
+      }
     } catch (error) {
       const currentState = state();
       input.value = currentState.userId === current.userId && currentState.businessId === current.businessId
