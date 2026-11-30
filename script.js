@@ -2142,6 +2142,22 @@ function initializeBusinessFlowChat() {
     pendingClientMessageContent = null;
   }
 
+  function findPendingConversationId(target, items) {
+    if (!target.userId || !target.businessId) return null;
+    const prefix = PENDING_PREFIX + target.userId + ":" + target.businessId + ":";
+    try {
+      for (let index = 0; index < sessionStorage.length; index += 1) {
+        const key = sessionStorage.key(index);
+        if (!key?.startsWith(prefix)) continue;
+        const conversationId = key.slice(prefix.length);
+        if (items.some(item => item.id === conversationId)) return conversationId;
+      }
+    } catch (error) {
+      console.warn("BusinessFlow could not locate a pending chat draft:", error);
+    }
+    return null;
+  }
+
   function persistPending(target, conversationId, clientMessageId, content) {
     const key = pendingStorageKey(target, conversationId);
     if (!key) return;
@@ -2240,7 +2256,8 @@ function initializeBusinessFlowChat() {
       if (stateUserId() !== current.userId || state().businessId !== current.businessId) return;
       conversations = Array.isArray(result.conversations) ? result.conversations : [];
       if (!keepActive || !conversations.some(item => item.id === activeConversationId)) {
-        activeConversationId = conversations[0]?.id ?? null;
+        activeConversationId = findPendingConversationId(current, conversations) ??
+          conversations[0]?.id ?? null;
       }
       renderList();
       if (activeConversationId) {
