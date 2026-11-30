@@ -21,7 +21,8 @@ function createHarness({ greySender } = {}) {
     messages: [],
     greyCalls: [],
     activeLease: null,
-    nextMessageNumber: 1
+    nextMessageNumber: 1,
+    enqueueNumber: 1
   };
   const nextMessageId = () =>
     "55555555-5555-4555-8555-" + String(state.nextMessageNumber++).padStart(12, "0");
@@ -39,20 +40,6 @@ function createHarness({ greySender } = {}) {
         order() { return query; },
         limit() { return query; },
         async single() {
-          if (table === "businessflow_messages" && operation === "insert") {
-            const duplicate = state.messages.find(message =>
-              message.conversation_id === payload.conversation_id &&
-              message.client_message_id === payload.client_message_id
-            );
-            if (duplicate) return { data: null, error: { code: "23505" } };
-            const message = {
-              id: nextMessageId(),
-              ...payload,
-              created_at: new Date().toISOString()
-            };
-            state.messages.push(message);
-            return { data: message, error: null };
-          }
           return { data: null, error: null };
         },
         async maybeSingle() {
@@ -78,35 +65,67 @@ function createHarness({ greySender } = {}) {
       return query;
     },
     async rpc(name, args) {
+      if (name === "businessflow_enqueue_conversation_message") {
+        const existing = state.messages.find(item =>
+          item.conversation_id === args.p_conversation_id &&
+          item.client_message_id === args.p_client_message_id
+        );
+        if (existing) return { data: existing, error: null };
+        const message = {
+          id: nextMessageId(),
+          conversation_id: args.p_conversation_id,
+          created_by: args.p_user_id,
+          role: "user",
+          content: args.p_content,
+          client_message_id: args.p_client_message_id,
+          assistant_mode: "grey",
+          created_at: new Date(Date.now() + state.enqueueNumber++ * 5).toISOString()
+        };
+        state.messages.push(message);
+        return { data: message, error: null };
+      }
       if (name === "businessflow_set_message_context") return { data: {}, error: null };
       if (name === "businessflow_claim_conversation_message") {
         if (state.messages.some(item => item.reply_to_message_id === args.p_message_id)) {
           return { data: { status: "completed" }, error: null };
         }
-        if (state.activeLease) return { data: { status: "busy" }, error: null };
-        const token = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const target = state.messages.find(item => item.id === args.p_message_id);
+        const earlierPending = state.messages.some(item =>
+          item.role === "user" &&
+          item.conversation_id === args.p_conversation_id &&
+          (item.created_at < target.created_at ||
+            (item.created_at === target.created_at && item.id < target.id)) &&
+          !state.messages.some(reply => reply.reply_to_message_id === item.id)
+        );
+        if (earlierPending || state.activeLease) return { data: { status: "busy" }, error: null };
+        const token = "aaaaaaaa-aaaa-4aaa-8aaa-" + String(state.nextMessageNumber).padStart(12, "0");
         state.activeLease = { token, messageId: args.p_message_id };
         return { data: { status: "claimed", token }, error: null };
       }
-      if (name === "businessflow_release_conversation_message") {
-        if (state.activeLease?.token === args.p_token) state.activeLease = null;
-        return { data: true, error: null };
-      }
-      if (name === "businessflow_append_assistant_message") {
-        const existing = state.messages.find(item => item.reply_to_message_id === args.p_reply_to_message_id);
+      if (name === "businessflow_complete_conversation_message") {
+        if (!state.activeLease ||
+            state.activeLease.token !== args.p_token ||
+            state.activeLease.messageId !== args.p_message_id) {
+          return { data: null, error: { code: "55000", message: "conversation_processing_lease_lost" } };
+        }
+        const existing = state.messages.find(item => item.reply_to_message_id === args.p_message_id);
         if (existing) return { data: existing, error: null };
-        const userMessage = state.messages.find(item => item.id === args.p_reply_to_message_id);
         const assistant = {
           id: nextMessageId(),
           conversation_id: args.p_conversation_id,
           role: "assistant",
           content: args.p_content,
-          reply_to_message_id: args.p_reply_to_message_id,
+          assistant_mode: args.p_assistant_mode,
+          reply_to_message_id: args.p_message_id,
           created_at: new Date().toISOString()
         };
-        assert.ok(userMessage);
         state.messages.push(assistant);
+        state.activeLease = null;
         return { data: assistant, error: null };
+      }
+      if (name === "businessflow_release_conversation_message") {
+        if (state.activeLease?.token === args.p_token) state.activeLease = null;
+        return { data: true, error: null };
       }
       throw new Error("Unexpected RPC: " + name);
     }
@@ -133,6 +152,23 @@ function createHarness({ greySender } = {}) {
     const address = server.address();
     resolve({
       state,
+      seedUserMessage: (clientMessageId, messageContent) => {
+        const message = {
+          id: nextMessageId(),
+          conversation_id: CONVERSATION_ID,
+          created_by: USER_ID,
+          role: "user",
+          content: messageContent,
+          client_message_id: clientMessageId,
+          assistant_mode: "grey",
+          created_at: new Date(Date.now() - 10000).toISOString()
+        };
+        state.messages.push(message);
+        return message;
+      },
+      replaceLeaseToken: token => {
+        state.activeLease = { token, messageId: state.activeLease?.messageId };
+      },
       close: () => new Promise((done, fail) => server.close(error => error ? fail(error) : done())),
       post: (clientMessageId, content = "Hello Grey") => fetch(
         `http://127.0.0.1:${address.port}/conversations/${CONVERSATION_ID}/messages`,
@@ -284,6 +320,66 @@ test("different messages in one conversation are serialized and can retry in ord
     );
   } finally {
     releaseFirst?.();
+    await harness.close();
+  }
+});
+
+
+test("later message cannot overtake an earlier persisted message after its lease is gone", async () => {
+  const harness = await createHarness();
+  try {
+    const firstId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const secondId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const firstMessage = harness.seedUserMessage(firstId, "Earlier pending message");
+
+    const laterAttempt = await harness.post(secondId, "Later message");
+    const laterBody = await laterAttempt.json();
+    assert.equal(laterAttempt.status, 503);
+    assert.equal(laterBody.retryable, true);
+    assert.equal(harness.state.greyCalls.length, 0);
+
+    const earlierResponse = await harness.post(firstId, "Earlier pending message");
+    assert.equal(earlierResponse.status, 201);
+    assert.equal(harness.state.messages.find(item => item.id === firstMessage.id)?.role, "user");
+
+    const laterRetry = await harness.post(secondId, "Later message");
+    assert.equal(laterRetry.status, 201);
+    assert.deepEqual(
+      harness.state.messages.filter(item => item.role === "assistant").map(item => item.content),
+      ["Grey test reply", "Grey test reply"]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a worker whose lease was replaced cannot commit its stale Grey response", async () => {
+  let releaseGrey;
+  const greyGate = new Promise(resolve => { releaseGrey = resolve; });
+  const harness = await createHarness({
+    greySender: async () => {
+      await greyGate;
+      return { response: "Stale response", conversationId: GREY_CONVERSATION_ID, replayed: false };
+    }
+  });
+  try {
+    const clientId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const request = harness.post(clientId);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.ok(harness.state.activeLease);
+
+    harness.replaceLeaseToken("99999999-9999-4999-8999-999999999998");
+    releaseGrey();
+
+    const response = await request;
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.retryable, true);
+    assert.equal(body.error, "grey_temporarily_unavailable");
+    assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 0);
+    assert.equal(harness.state.activeLease?.token, "99999999-9999-4999-8999-999999999998");
+  } finally {
+    releaseGrey?.();
     await harness.close();
   }
 });
