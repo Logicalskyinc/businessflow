@@ -1,6 +1,49 @@
 -- Enforce FIFO message processing and fence expired workers at reply commit time.
 -- This migration is additive to the initial processing-lease migration.
 
+-- Assign a monotonically increasing sequence while holding the conversation row lock.
+-- Existing user messages are backfilled in their historical timestamp/ID order.
+alter table public.businessflow_conversations
+  add column if not exists next_message_sequence bigint not null default 0;
+
+alter table public.businessflow_messages
+  add column if not exists conversation_sequence bigint;
+
+with ranked_user_messages as (
+  select
+    id,
+    row_number() over (
+      partition by conversation_id
+      order by created_at asc, id asc
+    )::bigint as sequence_number
+  from public.businessflow_messages
+  where role = 'user'
+)
+update public.businessflow_messages m
+set conversation_sequence = ranked_user_messages.sequence_number
+from ranked_user_messages
+where m.id = ranked_user_messages.id
+  and m.conversation_sequence is null;
+
+alter table public.businessflow_messages
+  add constraint businessflow_messages_user_sequence_check
+  check (role <> 'user' or conversation_sequence is not null);
+
+create unique index if not exists businessflow_messages_conversation_sequence_unique
+  on public.businessflow_messages (conversation_id, conversation_sequence)
+  where role = 'user';
+
+update public.businessflow_conversations c
+set next_message_sequence = greatest(
+  c.next_message_sequence,
+  coalesce((
+    select max(m.conversation_sequence)
+    from public.businessflow_messages m
+    where m.conversation_id = c.id
+      and m.role = 'user'
+  ), 0)
+);
+
 
 create or replace function public.businessflow_enqueue_conversation_message(
   p_conversation_id uuid,
@@ -15,6 +58,7 @@ as $
 declare
   v_user_id uuid := auth.uid();
   v_message public.businessflow_messages;
+  v_sequence bigint;
 begin
   if v_user_id is null or p_user_id is distinct from v_user_id then
     raise exception 'authentication_required' using errcode = '42501';
@@ -24,7 +68,7 @@ begin
     raise exception 'invalid_user_message' using errcode = '22023';
   end if;
 
-  -- Serialize enqueue order and timestamp assignment for this conversation.
+  -- This row lock defines the durable enqueue order for concurrent requests.
   perform 1
   from public.businessflow_conversations c
   join public.businessflow_profiles p on p.id = c.business_id
@@ -37,19 +81,28 @@ begin
     raise exception 'conversation_not_found' using errcode = '42501';
   end if;
 
-  insert into public.businessflow_messages
-    (conversation_id, created_by, role, content, client_message_id, assistant_mode, created_at)
-  values
-    (p_conversation_id, v_user_id, 'user', btrim(p_content), p_client_message_id, 'grey', clock_timestamp())
-  on conflict (conversation_id, client_message_id) do nothing
-  returning * into v_message;
+  -- Idempotent retries must reuse the original sequence, not consume a new one.
+  select * into v_message
+  from public.businessflow_messages
+  where conversation_id = p_conversation_id
+    and client_message_id = p_client_message_id;
 
-  if v_message.id is null then
-    select * into v_message
-    from public.businessflow_messages
-    where conversation_id = p_conversation_id
-      and client_message_id = p_client_message_id;
+  if found then
+    return v_message;
   end if;
+
+  update public.businessflow_conversations
+  set next_message_sequence = next_message_sequence + 1
+  where id = p_conversation_id
+  returning next_message_sequence into v_sequence;
+
+  insert into public.businessflow_messages
+    (conversation_id, created_by, role, content, client_message_id,
+     assistant_mode, created_at, conversation_sequence)
+  values
+    (p_conversation_id, v_user_id, 'user', btrim(p_content), p_client_message_id,
+     'grey', clock_timestamp(), v_sequence)
+  returning * into v_message;
 
   return v_message;
 end;
@@ -71,7 +124,7 @@ declare
   v_user_id uuid := auth.uid();
   v_token uuid := gen_random_uuid();
   v_conversation_id uuid;
-  v_message_created_at timestamptz;
+  v_message_sequence bigint;
 begin
   if v_user_id is null or p_user_id is distinct from v_user_id then
     raise exception 'authentication_required' using errcode = '42501';
@@ -91,14 +144,14 @@ begin
     raise exception 'conversation_not_found' using errcode = '42501';
   end if;
 
-  select m.created_at into v_message_created_at
+  select m.conversation_sequence into v_message_sequence
   from public.businessflow_messages m
   where m.id = p_message_id
     and m.conversation_id = p_conversation_id
     and m.role = 'user'
     and m.created_by = v_user_id;
 
-  if not found then
+  if not found or v_message_sequence is null then
     raise exception 'conversation_message_not_found' using errcode = '42501';
   end if;
 
@@ -118,7 +171,7 @@ begin
     from public.businessflow_messages earlier
     where earlier.conversation_id = p_conversation_id
       and earlier.role = 'user'
-      and (earlier.created_at, earlier.id) < (v_message_created_at, p_message_id)
+      and earlier.conversation_sequence < v_message_sequence
       and not exists (
         select 1
         from public.businessflow_messages reply
@@ -220,7 +273,7 @@ begin
     from public.businessflow_messages earlier
     where earlier.conversation_id = p_conversation_id
       and earlier.role = 'user'
-      and (earlier.created_at, earlier.id) < (v_message.created_at, v_message.id)
+      and earlier.conversation_sequence < v_message.conversation_sequence
       and not exists (
         select 1
         from public.businessflow_messages reply
