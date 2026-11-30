@@ -54,7 +54,7 @@ create or replace function public.businessflow_enqueue_conversation_message(
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $enqueue$
 declare
   v_user_id uuid := auth.uid();
   v_message public.businessflow_messages;
@@ -106,7 +106,7 @@ begin
 
   return v_message;
 end;
-$;
+$enqueue$;
 
 revoke all on function public.businessflow_enqueue_conversation_message(uuid, uuid, text, uuid) from public, anon;
 grant execute on function public.businessflow_enqueue_conversation_message(uuid, uuid, text, uuid) to authenticated;
