@@ -261,6 +261,7 @@ router.post("/:conversationId/messages", async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+  return router;
 }
 
 export const conversationRouter = createConversationRouter();
