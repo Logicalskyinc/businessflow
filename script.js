@@ -2099,10 +2099,10 @@ function initializeBusinessFlowChat() {
   let pendingClientMessageId = null;
   let pendingClientMessageContent = null;
   let displayedMessages = [];
-  let lastUserId = stateUserId();
   const api = () => window.BusinessFlowCloud;
   const state = () => api()?.getState?.() ?? {};
   const stateUserId = () => state().userId ?? null;
+  let lastUserId = stateUserId();
   const setStatus = value => { if (status) status.textContent = value; };
 
   function uuid() {
