@@ -2103,6 +2103,7 @@ function initializeBusinessFlowChat() {
   const state = () => api()?.getState?.() ?? {};
   const stateUserId = () => state().userId ?? null;
   let lastUserId = stateUserId();
+  let accountIdentityInitialized = Boolean(lastUserId);
   const setStatus = value => { if (status) status.textContent = value; };
 
   function uuid() {
@@ -2394,7 +2395,10 @@ function initializeBusinessFlowChat() {
   };
   const clearOnAccountChange = () => {
     const nextUserId = stateUserId();
-    if (nextUserId !== lastUserId) {
+    if (!accountIdentityInitialized && nextUserId) {
+      lastUserId = nextUserId;
+      accountIdentityInitialized = true;
+    } else if (accountIdentityInitialized && nextUserId !== lastUserId) {
       clearAllPendingStorage();
       lastUserId = nextUserId;
     }
