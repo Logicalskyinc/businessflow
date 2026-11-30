@@ -1,6 +1,63 @@
 -- Enforce FIFO message processing and fence expired workers at reply commit time.
 -- This migration is additive to the initial processing-lease migration.
 
+
+create or replace function public.businessflow_enqueue_conversation_message(
+  p_conversation_id uuid,
+  p_client_message_id uuid,
+  p_content text,
+  p_user_id uuid
+) returns public.businessflow_messages
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+  v_user_id uuid := auth.uid();
+  v_message public.businessflow_messages;
+begin
+  if v_user_id is null or p_user_id is distinct from v_user_id then
+    raise exception 'authentication_required' using errcode = '42501';
+  end if;
+  if p_content is null or char_length(btrim(p_content)) not between 1 and 4000
+     or p_client_message_id is null then
+    raise exception 'invalid_user_message' using errcode = '22023';
+  end if;
+
+  -- Serialize enqueue order and timestamp assignment for this conversation.
+  perform 1
+  from public.businessflow_conversations c
+  join public.businessflow_profiles p on p.id = c.business_id
+  where c.id = p_conversation_id
+    and c.created_by = v_user_id
+    and p.owner_user_id = v_user_id
+  for update of c;
+
+  if not found then
+    raise exception 'conversation_not_found' using errcode = '42501';
+  end if;
+
+  insert into public.businessflow_messages
+    (conversation_id, created_by, role, content, client_message_id, assistant_mode, created_at)
+  values
+    (p_conversation_id, v_user_id, 'user', btrim(p_content), p_client_message_id, 'grey', clock_timestamp())
+  on conflict (conversation_id, client_message_id) do nothing
+  returning * into v_message;
+
+  if v_message.id is null then
+    select * into v_message
+    from public.businessflow_messages
+    where conversation_id = p_conversation_id
+      and client_message_id = p_client_message_id;
+  end if;
+
+  return v_message;
+end;
+$;
+
+revoke all on function public.businessflow_enqueue_conversation_message(uuid, uuid, text, uuid) from public, anon;
+grant execute on function public.businessflow_enqueue_conversation_message(uuid, uuid, text, uuid) to authenticated;
+
 create or replace function public.businessflow_claim_conversation_message(
   p_conversation_id uuid,
   p_message_id uuid,
