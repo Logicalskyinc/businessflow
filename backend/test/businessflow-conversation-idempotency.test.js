@@ -79,7 +79,8 @@ function createHarness({ greySender } = {}) {
           content: args.p_content,
           client_message_id: args.p_client_message_id,
           assistant_mode: "grey",
-          created_at: new Date(Date.now() + state.enqueueNumber++ * 5).toISOString()
+          conversation_sequence: state.enqueueNumber++,
+          created_at: new Date().toISOString()
         };
         state.messages.push(message);
         return { data: message, error: null };
@@ -93,8 +94,7 @@ function createHarness({ greySender } = {}) {
         const earlierPending = state.messages.some(item =>
           item.role === "user" &&
           item.conversation_id === args.p_conversation_id &&
-          (item.created_at < target.created_at ||
-            (item.created_at === target.created_at && item.id < target.id)) &&
+          item.conversation_sequence < target.conversation_sequence &&
           !state.messages.some(reply => reply.reply_to_message_id === item.id)
         );
         if (earlierPending || state.activeLease) return { data: { status: "busy" }, error: null };
@@ -161,8 +161,10 @@ function createHarness({ greySender } = {}) {
           content: messageContent,
           client_message_id: clientMessageId,
           assistant_mode: "grey",
+          conversation_sequence: 0,
           created_at: new Date(Date.now() - 10000).toISOString()
         };
+        state.enqueueNumber = Math.max(state.enqueueNumber, 1);
         state.messages.push(message);
         return message;
       },
