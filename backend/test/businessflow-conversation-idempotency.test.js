@@ -185,12 +185,35 @@ test("concurrent retries with the same client ID do not duplicate persisted mess
     const responses = await Promise.all([firstRequest, secondRequest]);
     const bodies = await Promise.all(responses.map(response => response.json()));
 
-    assert.deepEqual(responses.map(response => response.status).sort(), [201, 503]);
+    const statuses = responses.map(response => response.status);
+    const createdIndex = statuses.indexOf(201);
+    const duplicateIndex = statuses.findIndex((status, index) => index !== createdIndex);
+
+    assert.equal(statuses.filter(status => status === 201).length, 1);
+    assert.ok(
+      statuses.every(status => status === 200 || status === 201 || status === 503),
+      "the competing request must either replay the completed reply or receive a retryable busy response"
+    );
+    assert.notEqual(duplicateIndex, -1);
+
     assert.equal(harness.state.messages.filter(item => item.role === "user").length, 1);
     assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 1);
     assert.equal(harness.state.greyCalls.length, 1);
-    assert.equal(bodies.filter(body => body.assistant_message).length, 1);
-    assert.equal(bodies.filter(body => body.error === "grey_temporarily_unavailable").length, 1);
+
+    const createdBody = bodies[createdIndex];
+    assert.ok(createdBody.assistant_message?.id);
+
+    if (statuses[duplicateIndex] === 200) {
+      assert.equal(bodies[duplicateIndex].replayed, true);
+      assert.equal(
+        bodies[duplicateIndex].assistant_message?.id,
+        createdBody.assistant_message.id
+      );
+    } else {
+      assert.equal(statuses[duplicateIndex], 503);
+      assert.equal(bodies[duplicateIndex].error, "grey_temporarily_unavailable");
+      assert.equal(bodies[duplicateIndex].retryable, true);
+    }
 
     const retry = await harness.post(clientId);
     const retryBody = await retry.json();
