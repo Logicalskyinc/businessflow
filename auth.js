@@ -93,22 +93,49 @@ async function apiRequest(path, options = {}) {
   if (!session?.access_token) throw new Error("Sign in to use BusinessFlow cloud storage.");
   const base = apiBase();
   if (!base) throw new Error("The BusinessFlow backend URL is not configured yet.");
-  const headers = new Headers(options.headers ?? {});
+
+  const {
+    timeoutMs = 15000,
+    signal: callerSignal,
+    ...requestOptions
+  } = options;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(1000, Number(timeoutMs) || 15000));
+  const abortFromCaller = () => controller.abort();
+  if (callerSignal?.aborted) controller.abort();
+  else callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
+
+  const headers = new Headers(requestOptions.headers ?? {});
   headers.set("Authorization", "Bearer " + session.access_token);
   headers.set("Accept", "application/json");
-  if (options.body !== undefined) headers.set("Content-Type", "application/json");
-  const response = await fetch(base + path, {
-    ...options, headers, cache: "no-store"
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 401) {
-      throw new Error("Your session expired. Sign out and sign in again.");
+  if (requestOptions.body !== undefined) headers.set("Content-Type", "application/json");
+
+  try {
+    const response = await fetch(base + path, {
+      ...requestOptions, headers, signal: controller.signal, cache: "no-store"
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error("Your session expired. Sign out and sign in again.");
+      }
+      const detail = Array.isArray(result.errors) ? result.errors.join(" ") : result.message || result.error;
+      throw new Error(detail || "BusinessFlow API request failed (HTTP " + response.status + ").");
     }
-    const detail = Array.isArray(result.errors) ? result.errors.join(" ") : result.message || result.error;
-    throw new Error(detail || "BusinessFlow API request failed (HTTP " + response.status + ").");
+    return result;
+  } catch (error) {
+    if (timedOut) {
+      throw new Error("BusinessFlow request timed out. If this was a chat message, retry it using the same message ID.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    callerSignal?.removeEventListener("abort", abortFromCaller);
   }
-  return result;
 }
 
 async function checkBackend() {
