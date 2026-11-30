@@ -2129,6 +2129,20 @@ function initializeBusinessFlowChat() {
     return PENDING_PREFIX + [target.userId, target.businessId, conversationId].join(":");
   }
 
+  function clearPendingStorageForOtherUsers(userId) {
+    const ownPrefix = PENDING_PREFIX + userId + ":";
+    try {
+      for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+        const key = sessionStorage.key(index);
+        if (key?.startsWith(PENDING_PREFIX) && !key.startsWith(ownPrefix)) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    } catch (error) {
+      console.warn("BusinessFlow could not isolate pending chat drafts by account:", error);
+    }
+  }
+
   function clearAllPendingStorage() {
     try {
       for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
@@ -2416,6 +2430,7 @@ function initializeBusinessFlowChat() {
   const clearOnAccountChange = () => {
     const nextUserId = stateUserId();
     if (!accountIdentityInitialized && nextUserId) {
+      clearPendingStorageForOtherUsers(nextUserId);
       lastUserId = nextUserId;
       accountIdentityInitialized = true;
     } else if (accountIdentityInitialized && nextUserId !== lastUserId) {
