@@ -19,7 +19,8 @@ function createHarness({ greySender } = {}) {
       grey_initialization_message_id: MESSAGE_ID
     },
     messages: [],
-    greyCalls: []
+    greyCalls: [],
+    activeLease: null
   };
 
   const supabase = {
@@ -75,6 +76,19 @@ function createHarness({ greySender } = {}) {
     },
     async rpc(name, args) {
       if (name === "businessflow_set_message_context") return { data: {}, error: null };
+      if (name === "businessflow_claim_conversation_message") {
+        if (state.messages.some(item => item.reply_to_message_id === args.p_message_id)) {
+          return { data: { status: "completed" }, error: null };
+        }
+        if (state.activeLease) return { data: { status: "busy" }, error: null };
+        const token = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        state.activeLease = { token, messageId: args.p_message_id };
+        return { data: { status: "claimed", token }, error: null };
+      }
+      if (name === "businessflow_release_conversation_message") {
+        if (state.activeLease?.token === args.p_token) state.activeLease = null;
+        return { data: true, error: null };
+      }
       if (name === "businessflow_append_assistant_message") {
         const existing = state.messages.find(item => item.reply_to_message_id === args.p_reply_to_message_id);
         if (existing) return { data: existing, error: null };
@@ -168,15 +182,18 @@ test("concurrent retries with the same client ID do not duplicate persisted mess
     const responses = await Promise.all([firstRequest, secondRequest]);
     const bodies = await Promise.all(responses.map(response => response.json()));
 
-    assert.ok(responses.every(response => response.status === 201 || response.status === 200));
+    assert.deepEqual(responses.map(response => response.status).sort(), [201, 503]);
     assert.equal(harness.state.messages.filter(item => item.role === "user").length, 1);
     assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 1);
-    assert.equal(harness.state.greyCalls.length, 2);
-    assert.deepEqual(
-      harness.state.greyCalls.map(call => call.requestId),
-      [clientId, clientId]
-    );
-    assert.equal(bodies[0].assistant_message.id, bodies[1].assistant_message.id);
+    assert.equal(harness.state.greyCalls.length, 1);
+    assert.equal(bodies.filter(body => body.assistant_message).length, 1);
+    assert.equal(bodies.filter(body => body.error === "grey_temporarily_unavailable").length, 1);
+
+    const retry = await harness.post(clientId);
+    const retryBody = await retry.json();
+    assert.equal(retry.status, 200);
+    assert.equal(retryBody.replayed, true);
+    assert.equal(harness.state.greyCalls.length, 1);
   } finally {
     await harness.close();
   }
@@ -196,6 +213,51 @@ test("reusing a client ID with different content is rejected", async () => {
     assert.equal(harness.state.messages.filter(item => item.role === "user").length, 1);
     assert.equal(harness.state.greyCalls.length, 1);
   } finally {
+    await harness.close();
+  }
+});
+
+test("different messages in one conversation are serialized and can retry in order", async () => {
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  const harness = await createHarness({
+    greySender: async request => {
+      if (request.requestId === "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb") {
+        await firstGate;
+        return { response: "First reply", conversationId: GREY_CONVERSATION_ID, replayed: false };
+      }
+      return { response: "Second reply", conversationId: GREY_CONVERSATION_ID, replayed: false };
+    }
+  });
+  try {
+    const firstId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const secondId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const firstRequest = harness.post(firstId, "First message");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const secondAttempt = await harness.post(secondId, "Second message");
+    const secondBody = await secondAttempt.json();
+
+    assert.equal(secondAttempt.status, 503);
+    assert.equal(secondBody.retryable, true);
+    assert.equal(harness.state.greyCalls.length, 1);
+
+    releaseFirst();
+    const firstResponse = await firstRequest;
+    assert.equal(firstResponse.status, 201);
+
+    const secondRetry = await harness.post(secondId, "Second message");
+    assert.equal(secondRetry.status, 201);
+    assert.equal(harness.state.greyCalls.length, 2);
+    assert.deepEqual(
+      harness.state.greyCalls.map(call => call.requestId),
+      [firstId, secondId]
+    );
+    assert.deepEqual(
+      harness.state.messages.filter(item => item.role === "assistant").map(item => item.content),
+      ["First reply", "Second reply"]
+    );
+  } finally {
+    releaseFirst?.();
     await harness.close();
   }
 });
