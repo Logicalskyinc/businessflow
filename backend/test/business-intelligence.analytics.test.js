@@ -225,3 +225,19 @@ test("does not create monthly revenue when date and revenue are mapped in differ
   assert.equal(result.dataQuality.revenueDateMapped, false);
   assert.ok(result.dataQuality.notes.some(note => note.includes("same import")));
 });
+
+
+test("flags exact duplicate imports without silently dropping either dataset", () => {
+  const dataset = {
+    id: "duplicate-a", name: "January sales", source_filename: "january.csv", row_count: 1,
+    columns: ["Amount", "Date"],
+    column_mapping: { Amount: "revenue", Date: "order_date" },
+    rows: [{ Amount: "100.00", Date: "2026-01-01" }]
+  };
+  const duplicate = { ...dataset, id: "duplicate-b", name: "January sales copy" };
+  const result = buildBusinessInsights({ profile, imports: [dataset, duplicate] });
+  assert.equal(result.metrics.revenueTotal, 200);
+  assert.equal(result.coverage.duplicateDatasetCount, 1);
+  assert.equal(result.dataQuality.duplicateImportCount, 1);
+  assert.ok(result.dataQuality.notes.some(note => note.includes("All copies remain included")));
+});
