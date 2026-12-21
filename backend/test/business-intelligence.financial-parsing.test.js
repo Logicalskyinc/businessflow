@@ -71,3 +71,24 @@ test("rejects invalid calendar dates", () => {
 test("parses Excel date serial values", () => {
   assert.equal(parseFinancialDate(45000).date, "2023-03-15");
 });
+
+
+test("flags generic dollar symbols without a reliable currency context", () => {
+  const result = parseFinancialAmount("$1,234.56");
+  assert.equal(result.status, "valid");
+  assert.equal(result.value, 1234.56);
+  assert.equal(result.currencyAmbiguous, true);
+  assert.equal(result.currencyAmbiguousReason, "dollar_symbol");
+});
+
+test("keeps CFA amounts eligible for an explicitly XOF or XAF workspace currency", () => {
+  const result = parseFinancialAmount("6 130 FCFA");
+  assert.equal(result.value, 6130);
+  assert.equal(result.currencyAmbiguous, true);
+  assert.equal(result.currencyAmbiguousReason, "cfa_currency");
+});
+
+test("rejects malformed repeated decimal separators", () => {
+  assert.equal(parseFinancialAmount("1,234,56").status, "invalid");
+  assert.equal(parseFinancialAmount("1.234.56").status, "invalid");
+});
