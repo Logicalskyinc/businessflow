@@ -1,23 +1,23 @@
-const numericValue = value => {
-  if (value === null || value === undefined || value === "") return null;
-  const normalized = String(value).trim().replace(/[^0-9,.-]/g, "").replace(/,/g, "");
-  if (!normalized || !/^-?\d+(?:\.\d+)?$/.test(normalized)) return null;
-  const number = Number(normalized);
-  return Number.isFinite(number) ? number : null;
-};
+import { inferCurrencyFromColumn, parseFinancialAmount, parseFinancialDate } from "./financial-parsing.js";
+
 const uniqueText = value => String(value ?? "").trim().toLowerCase();
 
 export function buildBusinessInsights({ profile, imports = [], goals = [], experiments = [], memory = [] }) {
   const rows = [], datasetNames = [], additionalColumnFindings = [];
-  let revenueMapped = false, customerMapped = false, productMapped = false, dateMapped = false;
+  let revenueMapped = false, revenueDateMapped = false, customerMapped = false, productMapped = false, dateMapped = false;
   const revenueSourceColumns = new Set();
-  let invalidRevenueValues = 0, revenueValueCount = 0, revenueTotal = 0;
-  const customerIds = new Set(), customerFrequency = new Map(), productFrequency = new Map(), monthlyRevenue = new Map(), dateValues = [];
+  let missingRevenueValues = 0, invalidRevenueValues = 0, ambiguousRevenueValues = 0;
+  let currencyAmbiguousValues = 0, currencyConflictValues = 0, revenueValueCount = 0;
+  let missingDateValues = 0, invalidDateValues = 0, ambiguousDateValues = 0;
+  const revenueBuckets = new Map();
+  const customerIds = new Set(), customerFrequency = new Map(), productFrequency = new Map(), dateValues = [];
   for (const dataset of imports) {
     const mapping = dataset.column_mapping && typeof dataset.column_mapping === "object" ? dataset.column_mapping : {};
     const fields = {};
     for (const [column, field] of Object.entries(mapping)) if (field) fields[field] = column;
     revenueMapped ||= Boolean(fields.revenue);
+    revenueDateMapped ||= Boolean(fields.revenue && fields.order_date);
+    const sourceColumnCurrency = fields.revenue ? inferCurrencyFromColumn(fields.revenue) : null;
     if (fields.revenue) revenueSourceColumns.add(fields.revenue);
     customerMapped ||= Boolean(fields.customer_id || fields.email || fields.customer_name);
     productMapped ||= Boolean(fields.product);
@@ -32,8 +32,8 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
       if (mappedColumns.has(column)) continue;
       const values = datasetRows.map(row => String(row?.[column] ?? "").trim()).filter(Boolean);
       if (values.length < 2) continue;
-      const numbers = values.map(numericValue);
-      const validNumbers = numbers.filter(value => value !== null);
+      const numbers = values.map(value => parseFinancialAmount(value));
+      const validNumbers = numbers.filter(value => value.status === "valid" && value.value !== null).map(value => value.value);
       if (validNumbers.length >= 2 && validNumbers.length / values.length >= 0.7) {
         const total = validNumbers.reduce((sum, value) => sum + value, 0);
         additionalColumnFindings.push({
@@ -59,10 +59,36 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
     for (const sourceRow of datasetRows) {
       const row = sourceRow && typeof sourceRow === "object" ? sourceRow : {};
       rows.push(row);
+      let parsedAmount = null;
+      let amountCurrency = null;
       if (fields.revenue) {
-        const amount = numericValue(row[fields.revenue]);
-        if (amount === null) invalidRevenueValues++;
-        else { revenueTotal += amount; revenueValueCount++; }
+        parsedAmount = parseFinancialAmount(row[fields.revenue]);
+        if (parsedAmount.status === "empty") {
+          missingRevenueValues++;
+        } else if (parsedAmount.status === "ambiguous") {
+          ambiguousRevenueValues++;
+        } else if (parsedAmount.status !== "valid" || parsedAmount.value === null) {
+          invalidRevenueValues++;
+        } else {
+          const dollarSymbolCanUseWorkspaceCurrency = ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(String(profile.currency_code || "").toUpperCase());
+          if (parsedAmount.currencyAmbiguous && !sourceColumnCurrency && !dollarSymbolCanUseWorkspaceCurrency) {
+            currencyAmbiguousValues++;
+          } else if (parsedAmount.currencyCode && sourceColumnCurrency && parsedAmount.currencyCode !== sourceColumnCurrency) {
+            currencyConflictValues++;
+          } else {
+            amountCurrency = parsedAmount.currencyCode || sourceColumnCurrency ||
+              (parsedAmount.currencyAmbiguous ? String(profile.currency_code).toUpperCase() : null) ||
+              String(profile.currency_code || "UNSPECIFIED").toUpperCase();
+            let bucket = revenueBuckets.get(amountCurrency);
+            if (!bucket) {
+              bucket = { total: 0, records: 0, monthlyRevenue: new Map() };
+              revenueBuckets.set(amountCurrency, bucket);
+            }
+            bucket.total += parsedAmount.value;
+            bucket.records++;
+            revenueValueCount++;
+          }
+        }
       }
       if (fields.customer_id || fields.email || fields.customer_name) {
         const customer = uniqueText(row[fields.customer_id] || row[fields.email] || row[fields.customer_name]);
@@ -73,12 +99,18 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         if (product) productFrequency.set(product, (productFrequency.get(product) || 0) + 1);
       }
       if (fields.order_date) {
-        const parsed = new Date(String(row[fields.order_date] ?? "").trim());
-        if (!Number.isNaN(parsed.getTime())) {
-          dateValues.push(parsed.toISOString());
-          if (fields.revenue) {
-            const amount = numericValue(row[fields.revenue]);
-            if (amount !== null) { const month = parsed.toISOString().slice(0, 7); monthlyRevenue.set(month, (monthlyRevenue.get(month) || 0) + amount); }
+        const parsedDate = parseFinancialDate(row[fields.order_date]);
+        if (parsedDate.status === "empty") {
+          missingDateValues++;
+        } else if (parsedDate.status === "ambiguous") {
+          ambiguousDateValues++;
+        } else if (parsedDate.status !== "valid" || !parsedDate.date) {
+          invalidDateValues++;
+        } else {
+          dateValues.push(parsedDate.date);
+          if (fields.revenue && parsedAmount?.status === "valid" && amountCurrency) {
+            const bucket = revenueBuckets.get(amountCurrency);
+            if (bucket) bucket.monthlyRevenue.set(parsedDate.month, (bucket.monthlyRevenue.get(parsedDate.month) || 0) + parsedAmount.value);
           }
         }
       }
@@ -96,8 +128,38 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
       progressPercent: Number.isFinite(target) && target > 0 && Number.isFinite(current) ? Math.max(0, Math.min(100, Math.round(current / target * 100))) : null };
   });
   const revenueSources = [...revenueSourceColumns];
-  const sourceCurrency = revenueSources.length === 1 && /(?:^|_)USD$/i.test(revenueSources[0]) ? "USD" : null;
-  const currencyMismatch = Boolean(sourceCurrency && profile.currency_code && profile.currency_code !== sourceCurrency);
+  const sourceCurrencies = [...revenueBuckets.keys()].sort();
+  const sourceCurrency = sourceCurrencies.length === 1 ? sourceCurrencies[0] : null;
+  const currencyMismatch = Boolean(profile.currency_code && sourceCurrencies.some(currency => currency !== String(profile.currency_code).toUpperCase()));
+  const sortedRevenueBuckets = sourceCurrencies.map(currency => {
+    const bucket = revenueBuckets.get(currency);
+    return {
+      currency,
+      total: Number(bucket.total.toFixed(2)),
+      records: bucket.records,
+      monthlyRevenue: [...bucket.monthlyRevenue.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([month, total]) => ({ month, total: Number(total.toFixed(2)) }))
+    };
+  });
+  const singleCurrencyBucket = sourceCurrencies.length === 1 ? revenueBuckets.get(sourceCurrency) : null;
+  const monthlyRevenue = singleCurrencyBucket
+    ? [...singleCurrencyBucket.monthlyRevenue.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([month, total]) => ({ month, total: Number(total.toFixed(2)) }))
+    : [];
+  const monthOrdinal = month => {
+    const [year, value] = month.split("-").map(Number);
+    return year * 12 + value - 1;
+  };
+  const missingRevenueMonths = [];
+  if (monthlyRevenue.length > 1) {
+    const present = new Set(monthlyRevenue.map(point => point.month));
+    for (let ordinal = monthOrdinal(monthlyRevenue[0].month); ordinal <= monthOrdinal(monthlyRevenue.at(-1).month); ordinal++) {
+      const year = Math.floor(ordinal / 12);
+      const month = ordinal % 12 + 1;
+      const key = year + "-" + String(month).padStart(2, "0");
+      if (!present.has(key)) missingRevenueMonths.push(key);
+    }
+  }
   const insights = [];
   if (additionalColumnFindings.length) {
     const selected = additionalColumnFindings.slice(0, 5);
@@ -119,17 +181,36 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
       summary: "BusinessFlow analysed " + rows.length + " imported records across " + imports.length + " dataset" + (imports.length === 1 ? "" : "s") + ".",
       evidence: datasetNames.map(item => item.name + " (" + item.rowCount + " rows)").join("; "),
       recommendedAction: "Review the mapped fields and keep this dataset updated as new business activity occurs." });
-    if (revenueMapped && revenueValueCount) insights.push({
-      type: "revenue", priority: currencyMismatch ? "high" : "normal", title: "Revenue recorded in imported data",
-      summary: "The imported records contain " + revenueValueCount + " readable revenue values totalling " + revenueTotal.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " " + (sourceCurrency || profile.currency_code || "currency units") + ".",
-      evidence: currencyMismatch
-        ? "The mapped amount column indicates " + sourceCurrency + " while the workspace currency is " + profile.currency_code + ". Confirm the source currency before comparing totals."
-        : invalidRevenueValues ? invalidRevenueValues + " revenue cells could not be interpreted as numbers." : "All mapped revenue cells were numeric.",
-      recommendedAction: currencyMismatch
-        ? "Confirm whether the imported amounts are in " + sourceCurrency + " or " + profile.currency_code + " before making financial comparisons."
-        : invalidRevenueValues ? "Review blank or non-numeric revenue cells before relying on the total." : "Compare this total with the next reporting period after importing updated records."
-    });
-    else if (!revenueMapped) insights.push({
+    if (revenueMapped) {
+      const revenueSummary = !revenueValueCount
+        ? "No revenue cells could be safely included in a financial total."
+        : sourceCurrencies.length > 1
+          ? "The imported records contain amounts in multiple currencies: " + sortedRevenueBuckets.map(item => item.currency + " " + item.total.toLocaleString("en-US", { maximumFractionDigits: 2 })).join("; ") + ". These totals are kept separate and are not added together."
+          : "The imported records contain " + revenueValueCount + " readable revenue values totalling " +
+            sortedRevenueBuckets[0].total.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " " + sourceCurrency + ".";
+      const revenueQuality = [
+        missingRevenueValues ? missingRevenueValues + " revenue cells are blank." : "",
+        invalidRevenueValues ? invalidRevenueValues + " revenue cells contain invalid values." : "",
+        ambiguousRevenueValues ? ambiguousRevenueValues + " revenue cells use ambiguous decimal/thousands separators." : "",
+        currencyAmbiguousValues ? currencyAmbiguousValues + " revenue cells use a currency symbol that cannot identify one currency." : "",
+        currencyConflictValues ? currencyConflictValues + " revenue cells conflict with the currency in the mapped column name." : "",
+        !revenueDateMapped ? "Revenue and date are not both mapped in the same dataset, so no monthly trend can be verified." : "",
+        missingRevenueMonths.length ? missingRevenueMonths.length + " months between the observed dates have no imported rows; they are not treated as zero revenue." : ""
+      ].filter(Boolean);
+      insights.push({
+        type: "revenue", priority: currencyMismatch || currencyAmbiguousValues || currencyConflictValues ? "high" : "normal",
+        title: "Revenue recorded in imported data",
+        summary: revenueSummary,
+        evidence: revenueQuality.length ? revenueQuality.join(" ") : "Mapped revenue cells were parsed and grouped without mixing currencies.",
+        recommendedAction: currencyMismatch
+          ? "Confirm the source currency before comparing these amounts with workspace goals or other datasets."
+          : sourceCurrencies.length > 1
+            ? "Keep currency totals separate. Add an approved exchange-rate source and conversion date before comparing them in one base currency."
+            : ambiguousRevenueValues || invalidRevenueValues || currencyAmbiguousValues || currencyConflictValues || missingRevenueValues
+              ? "Review the flagged amount cells and confirm source currency and decimal conventions before relying on the totals."
+              : "Compare this total with the next reporting period after importing updated records."
+      });
+    } else if (!revenueMapped) insights.push({
       type: "mapping", priority: "high", title: "Revenue is not mapped yet",
       summary: "The imported dataset does not identify a revenue or transaction-amount column, so BusinessFlow cannot calculate a verified revenue total.",
       evidence: rows.length + " records analysed; no revenue field mapped",
@@ -177,7 +258,6 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
     summary: "At least one completed experiment has no recorded result summary.",
     evidence: "Completed experiment records", recommendedAction: "Add the observed result so future decisions can use what the business learned."
   });
-  const sortedMonths = [...monthlyRevenue.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   const sortedDates = dateValues.sort();
   return {
     status: "ok", engine: "businessflow_rules_v1", generatedAt: new Date().toISOString(),
@@ -185,22 +265,43 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
     coverage: { datasetCount: imports.length, recordsAnalysed: rows.length, goalsCount: goals.length, activeGoalsCount: activeGoals.length,
       experimentsCount: experiments.length, activeExperimentsCount: activeExperiments.length, memoryCount: memory.length },
     metrics: {
-      revenueTotal: revenueMapped && revenueValueCount ? Number(revenueTotal.toFixed(2)) : null,
-      revenueCurrency: sourceCurrency || profile.currency_code || "XOF", revenueRecords: revenueValueCount,
-      revenueSourceColumns: revenueSources, revenueCurrencyFromColumn: Boolean(sourceCurrency),
+      revenueTotal: !revenueMapped || !revenueValueCount || sourceCurrencies.length !== 1
+        ? null : Number(singleCurrencyBucket.total.toFixed(2)),
+      revenueCurrency: sourceCurrency || (sourceCurrencies.length > 1 ? "MULTIPLE" : profile.currency_code || "XOF"),
+      revenueCurrencies: sourceCurrencies,
+      revenueByCurrency: sortedRevenueBuckets,
+      revenueRecords: revenueValueCount,
+      revenueSourceColumns: revenueSources, revenueCurrencyFromColumn: Boolean(sourceCurrency && revenueSources.some(column => inferCurrencyFromColumn(column) === sourceCurrency)),
       customers: customerMapped ? customerIds.size : null, repeatCustomers: customerMapped ? repeatCustomers : null,
-      averageOrderValue: revenueValueCount ? Number((revenueTotal / revenueValueCount).toFixed(2)) : null,
+      averageOrderValue: revenueValueCount && sourceCurrencies.length === 1
+        ? Number((singleCurrencyBucket.total / singleCurrencyBucket.records).toFixed(2)) : null,
       topProduct: topProduct ? { name: topProduct[0], records: topProduct[1] } : null,
       dateRange: sortedDates.length ? { from: sortedDates[0], to: sortedDates.at(-1) } : null,
-      monthlyRevenue: sortedMonths.map(([month, total]) => ({ month, total: Number(total.toFixed(2)) }))
+      monthlyRevenue,
+      monthlyRevenueByCurrency: sortedRevenueBuckets.map(item => ({ currency: item.currency, points: item.monthlyRevenue })),
+      monthlyRevenueMissingMonths: missingRevenueMonths
     },
-    dataQuality: { revenueMapped, customerMapped, productMapped, dateMapped, invalidRevenueValues,
+    dataQuality: {
+      revenueMapped, revenueDateMapped, customerMapped, productMapped, dateMapped,
+      missingRevenueValues, invalidRevenueValues, ambiguousRevenueValues,
+      currencyAmbiguousValues, currencyConflictValues,
+      missingDateValues, invalidDateValues, ambiguousDateValues,
       notes: !rows.length ? ["No imported records are available."] : [
         ...(!revenueMapped ? ["Revenue field is not mapped."] : []),
         ...(!customerMapped ? ["Customer identity is not mapped."] : []),
-        ...(invalidRevenueValues ? [invalidRevenueValues + " revenue cells are blank or non-numeric."] : []),
-        ...(currencyMismatch ? ["Mapped amount column indicates " + sourceCurrency + " but the workspace currency is " + profile.currency_code + ". Confirm the source currency before comparing totals."] : [])
-      ] },
+        ...(missingRevenueValues ? [missingRevenueValues + " revenue cells are blank and were excluded from totals."] : []),
+        ...(invalidRevenueValues ? [invalidRevenueValues + " revenue cells are invalid and were excluded from totals."] : []),
+        ...(ambiguousRevenueValues ? [ambiguousRevenueValues + " revenue cells have ambiguous separators and need review."] : []),
+        ...(currencyAmbiguousValues ? [currencyAmbiguousValues + " revenue cells use ambiguous currency symbols and need a mapped currency or explicit ISO code."] : []),
+        ...(currencyConflictValues ? [currencyConflictValues + " revenue cells conflict with the mapped source-column currency suffix."] : []),
+        ...(currencyMismatch ? ["The imported source currency differs from workspace currency " + profile.currency_code + ". Currency totals are kept separate."] : []),
+        ...(revenueMapped && !revenueDateMapped ? ["Revenue and date must both be mapped in the same import to calculate monthly revenue."] : []),
+        ...(missingDateValues ? [missingDateValues + " date cells are blank and were excluded from monthly grouping."] : []),
+        ...(invalidDateValues ? [invalidDateValues + " date cells are invalid and were excluded from monthly grouping."] : []),
+        ...(ambiguousDateValues ? [ambiguousDateValues + " date cells are ambiguous and need an explicit date format."] : []),
+        ...(missingRevenueMonths.length ? ["No imported rows were found in " + missingRevenueMonths.length + " months between observed months; these are not assumed to be zero."] : [])
+      ]
+    },
     goals: progressGoals, insights
   };
 }
