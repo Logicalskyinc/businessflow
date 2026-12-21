@@ -1325,3 +1325,72 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
   .overview-workspace-status .pulse-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .overview-workspace-status .workspace-shortcuts > button { flex: 1 1 100%; }
 }
+
+
+/* Financial integrity: readable, signed, gap-aware monthly time series */
+#analytics-revenue-chart,
+#overview-revenue-chart {
+  min-height: 0;
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.revenue-trend-svg {
+  display: block;
+  width: 100%;
+  min-width: 560px;
+  height: auto;
+  max-height: 360px;
+  overflow: visible;
+}
+
+.revenue-trend-grid-line {
+  stroke: #e6eaf1;
+  stroke-width: 1;
+}
+
+.revenue-trend-zero-line {
+  stroke: #8e9aad;
+  stroke-width: 1.35;
+  stroke-dasharray: 4 4;
+}
+
+.revenue-trend-y-label,
+.revenue-trend-x-label,
+.revenue-trend-axis-title {
+  fill: #67748a;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.revenue-trend-axis-title {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.revenue-trend-tick {
+  stroke: #aeb8c8;
+  stroke-width: 1;
+}
+
+.revenue-trend-line {
+  fill: none;
+  stroke: #3976d2;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.revenue-trend-point {
+  fill: #fff;
+  stroke: #3976d2;
+  stroke-width: 2.2;
+  cursor: help;
+}
+
+@media (max-width: 600px) {
+  .revenue-trend-svg {
+    min-width: 520px;
+  }
+}
