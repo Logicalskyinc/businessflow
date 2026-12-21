@@ -114,21 +114,53 @@ businessIntelligenceRouter.get("/insights", requireAuthenticatedUser, async (req
   try {
     const businessId = req.query.business_id;
     if (!uuid(businessId)) return bad(res, ["business_id must be a valid UUID."]);
-    const [profileResult, importsResult, goalsResult, experimentsResult, memoryResult] = await Promise.all([
+    const importSnapshotAt = new Date().toISOString();
+    const importPageSize = 25;
+    const maximumImportsForAnalysis = 500;
+    const importColumns = "id,name,source_filename,column_mapping,rows,row_count,created_at";
+    const [profileResult, firstImportsResult, goalsResult, experimentsResult, memoryResult] = await Promise.all([
       req.supabase.from("businessflow_profiles").select("id,name,currency_code,primary_goal").eq("id", businessId).maybeSingle(),
-      req.supabase.from("businessflow_imports").select("id,name,source_filename,column_mapping,rows,row_count").eq("business_id", businessId).order("created_at", { ascending: false }).limit(25),
+      req.supabase.from("businessflow_imports").select(importColumns, { count: "exact" })
+        .eq("business_id", businessId).lte("created_at", importSnapshotAt)
+        .order("created_at", { ascending: false }).order("id", { ascending: false })
+        .range(0, importPageSize - 1),
       req.supabase.from("businessflow_goals").select("id,title,status,current_value,target_value,metric_name").eq("business_id", businessId).limit(100),
       req.supabase.from("businessflow_experiments").select("id,title,status,success_metric,result_summary").eq("business_id", businessId).limit(100),
       req.supabase.from("businessflow_memory").select("id,category,content,source,created_at").eq("business_id", businessId).order("created_at", { ascending: false }).limit(100)
     ]);
-    for (const result of [profileResult, importsResult, goalsResult, experimentsResult, memoryResult]) {
+    for (const result of [profileResult, firstImportsResult, goalsResult, experimentsResult, memoryResult]) {
       if (result.error) return next(result.error);
     }
     if (!profileResult.data) return res.status(404).json({ error: "business_not_found", message: "This business workspace is unavailable to your account." });
-    return res.json(buildBusinessInsights({
-      profile: profileResult.data, imports: importsResult.data || [], goals: goalsResult.data || [],
+
+    const imports = [...(firstImportsResult.data || [])];
+    const availableImportCount = firstImportsResult.count ?? imports.length;
+    const analysisImportLimit = Math.min(availableImportCount, maximumImportsForAnalysis);
+    for (let offset = imports.length; offset < analysisImportLimit; offset += importPageSize) {
+      const { data, error } = await req.supabase.from("businessflow_imports").select(importColumns)
+        .eq("business_id", businessId).lte("created_at", importSnapshotAt)
+        .order("created_at", { ascending: false }).order("id", { ascending: false })
+        .range(offset, Math.min(offset + importPageSize - 1, analysisImportLimit - 1));
+      if (error) return next(error);
+      imports.push(...(data || []));
+      if (!data || data.length < importPageSize) break;
+    }
+
+    const result = buildBusinessInsights({
+      profile: profileResult.data, imports, goals: goalsResult.data || [],
       experiments: experimentsResult.data || [], memory: memoryResult.data || []
-    }));
+    });
+    const importsTruncated = imports.length < availableImportCount;
+    result.coverage.importsAnalysed = imports.length;
+    result.coverage.importsAvailable = availableImportCount;
+    result.coverage.importsTruncated = importsTruncated;
+    if (importsTruncated) {
+      result.dataQuality.notes.push(
+        "Analysis covered the " + imports.length + " most recent imported datasets out of " +
+        availableImportCount + ". Older datasets remain saved but are not included in this snapshot."
+      );
+    }
+    return res.json(result);
   } catch (error) { return next(error); }
 });
 
