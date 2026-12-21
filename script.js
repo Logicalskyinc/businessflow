@@ -1625,7 +1625,7 @@ function renderAnalyticsRevenueTrend(result) {
   const metrics = result?.metrics || {};
   const points = Array.isArray(metrics.monthlyRevenue)
     ? metrics.monthlyRevenue.filter(point =>
-        point && /^\\d{4}-\\d{2}$/.test(String(point.month)) &&
+        point && /^\d{4}-\d{2}$/.test(String(point.month)) &&
         Number.isFinite(Number(point.total)) && Number(point.total) >= 0)
     : [];
   selectors.forEach(selector => {
@@ -1653,10 +1653,12 @@ function renderAnalyticsRevenueTrend(result) {
     }).join("");
     root.innerHTML = '<div class="revenue-trend-list">' + rows + '</div>';
   });
-  const note = document.querySelector("#analytics-revenue-chart-note");
-  if (note) note.textContent = points.length >= 2
-    ? "Monthly totals calculated from saved imported records. This is not a live feed."
-    : "Imported snapshot only. A trend requires verified date and revenue mappings.";
+  ["#analytics-revenue-chart-note", "#overview-revenue-chart-note"].forEach(selector => {
+    const note = document.querySelector(selector);
+    if (note) note.textContent = points.length >= 2
+      ? "Monthly totals calculated from saved imported records. This is not a live feed."
+      : "Imported snapshot only. A trend requires verified date and revenue mappings.";
+  });
 }
 
 function renderOverviewRecommendation() {
