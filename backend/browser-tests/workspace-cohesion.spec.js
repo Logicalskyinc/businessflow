@@ -57,7 +57,7 @@ function workspaceRecords(businessId) {
         activeGoalsCount: 1,
         activeExperimentsCount: 1
       },
-      metrics: { revenueTotal: 1200, revenueCurrency: "XOF", customers: 2 },
+      metrics: { revenueTotal: 1200, revenueCurrency: "XOF", customers: 2, monthlyRevenue: [{ month: "2026-10", total: 900 }, { month: "2026-11", total: 1200 }] },
       insights: [{
         title: label + " insight",
         summary: "A workspace-specific insight.",
@@ -342,7 +342,11 @@ test("overview stays focused and detailed workspace tools have dedicated pages",
   await expect(page.locator("#overview .activity-center")).toHaveCount(0);
   await expect(page.locator("#overview #analytics-insights")).toHaveCount(0);
   await expect(page.locator("#overview-recommendation")).toBeVisible();
-  await expect(page.locator("#pulse-goals-count")).toBeVisible();
+  await expect(page.locator("#pulse-goals-count")).toHaveText("1");
+  await expect(page.locator("#pulse-experiments-count")).toHaveText("1");
+  await expect(page.locator("#pulse-goal-focus")).toContainText("Workspace A goal");
+  await expect(page.locator("#pulse-experiment-activity")).toContainText("Workspace A experiment");
+  await expect(page.locator("#overview-revenue-chart .revenue-trend-row")).toHaveCount(2);
   await page.locator('.nav-link[data-page="grey"]').click();
   await expect(page.locator("#grey")).toHaveClass(/active/);
   await expect(page.locator("#businessflow-intelligence-panel")).toBeVisible();
