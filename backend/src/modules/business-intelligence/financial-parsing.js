@@ -73,12 +73,15 @@ export function parseFinancialAmount(input) {
   raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
 
   if (/^-/.test(raw)) {
-    negative = !negative;
+    if (negative) return invalidAmount();
+    negative = true;
     raw = raw.slice(1).trim();
   } else if (/\-$/.test(raw)) {
-    negative = !negative;
+    if (negative) return invalidAmount();
+    negative = true;
     raw = raw.slice(0, -1).trim();
   } else if (/^\+/.test(raw)) {
+    if (negative) return invalidAmount();
     raw = raw.slice(1).trim();
   }
 
