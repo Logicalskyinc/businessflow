@@ -1394,3 +1394,24 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
     min-width: 520px;
   }
 }
+
+.analytics-data-quality {
+  margin-top: 0.75rem;
+}
+
+.analytics-data-quality > strong {
+  display: block;
+  margin-bottom: 0.35rem;
+}
+
+.analytics-data-quality-notes {
+  margin: 0.35rem 0 0;
+  padding-left: 1.25rem;
+  color: var(--text-secondary, #67748a);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.analytics-data-quality-notes li + li {
+  margin-top: 0.25rem;
+}
