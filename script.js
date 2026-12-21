@@ -2294,6 +2294,29 @@ function buildDatasetReadout(dataset){
       if (code && columnCurrency && code !== columnCurrency) return { status: "invalid" };
       const symbolCurrency = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : raw.includes("₹") ? "INR" : null;
       if (symbolCurrency && code && symbolCurrency !== code) return { status: "invalid" };
+      const columnCurrencyCodes = {
+        dollar_symbol: ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"],
+        yen_symbol: ["JPY", "CNY"],
+        franc_symbol: ["CHF"],
+        euro_symbol: ["EUR"],
+        pound_symbol: ["GBP"],
+        rupee_symbol: ["INR"],
+        cfa_currency: ["XOF", "XAF"]
+      };
+      const rawHasDollar = raw.includes("$");
+      const rawHasYen = raw.includes("¥");
+      const rawHasFranc = raw.includes("₣");
+      const rawHasEuro = raw.includes("€");
+      const rawHasPound = raw.includes("£");
+      const rawHasRupee = raw.includes("₹");
+      const rawHasCfa = /\b(?:FCFA|CFA)\b/i.test(raw);
+      const symbolReason = rawHasDollar ? "dollar_symbol" : rawHasYen ? "yen_symbol" :
+        rawHasFranc ? "franc_symbol" : rawHasEuro ? "euro_symbol" :
+        rawHasPound ? "pound_symbol" : rawHasRupee ? "rupee_symbol" :
+        rawHasCfa ? "cfa_currency" : null;
+      if (symbolReason && columnCurrency && !columnCurrencyCodes[symbolReason].includes(columnCurrency)) {
+        return { status: "currency_conflict" };
+      }
       const workspaceCurrency = String(latestBusinessInsights?.business?.currencyCode || "").toUpperCase();
       const hasCfaCode = /\b(?:FCFA|CFA)\b/i.test(raw);
       const hasDollarSymbol = raw.includes("$");
@@ -2351,6 +2374,7 @@ function buildDatasetReadout(dataset){
       if (parsed.status === "empty") { missing++; continue; }
       if (parsed.status === "ambiguous") { ambiguous++; continue; }
       if (parsed.status === "currency_ambiguous") { currencyAmbiguous++; continue; }
+      if (parsed.status === "currency_conflict") { invalid++; continue; }
       if (parsed.status !== "valid") { invalid++; continue; }
       const bucket = buckets.get(parsed.currency) || { total: 0, count: 0 };
       bucket.total += parsed.value;
