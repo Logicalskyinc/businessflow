@@ -70,8 +70,13 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         } else if (parsedAmount.status !== "valid" || parsedAmount.value === null) {
           invalidRevenueValues++;
         } else {
-          const dollarSymbolCanUseWorkspaceCurrency = ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(String(profile.currency_code || "").toUpperCase());
-          if (parsedAmount.currencyAmbiguous && !sourceColumnCurrency && !dollarSymbolCanUseWorkspaceCurrency) {
+          const workspaceCurrency = String(profile.currency_code || "").toUpperCase();
+          const symbolCanUseWorkspaceCurrency =
+            (parsedAmount.currencyAmbiguousReason === "dollar_symbol" && ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(workspaceCurrency)) ||
+            (parsedAmount.currencyAmbiguousReason === "yen_symbol" && ["JPY", "CNY"].includes(workspaceCurrency)) ||
+            (parsedAmount.currencyAmbiguousReason === "franc_symbol" && workspaceCurrency === "CHF") ||
+            (parsedAmount.currencyAmbiguousReason === "cfa_currency" && ["XOF", "XAF"].includes(workspaceCurrency));
+          if (parsedAmount.currencyAmbiguous && !sourceColumnCurrency && !symbolCanUseWorkspaceCurrency) {
             currencyAmbiguousValues++;
           } else if (parsedAmount.currencyCode && sourceColumnCurrency && parsedAmount.currencyCode !== sourceColumnCurrency) {
             currencyConflictValues++;
