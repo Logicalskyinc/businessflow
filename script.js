@@ -2324,6 +2324,7 @@ function buildDatasetReadout(dataset){
       const symbolResolvedByWorkspace =
         (hasDollarSymbol && ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(workspaceCurrency)) ||
         (hasYenSymbol && ["JPY", "CNY"].includes(workspaceCurrency)) ||
+        (rawHasFranc && workspaceCurrency === "CHF") ||
         (hasCfaCode && ["XOF", "XAF"].includes(workspaceCurrency));
       const currency = code || symbolCurrency || columnCurrency ||
         (symbolResolvedByWorkspace ? workspaceCurrency : hasCfaCode ? "CFA" : workspaceCurrency || "Unspecified");
