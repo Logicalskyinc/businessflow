@@ -494,15 +494,29 @@ function renderAnalyticsDataReadiness() {
   const node = document.querySelector("#analytics-data-readiness");
   if (!node) return;
   const coverage = latestBusinessInsights?.coverage || {};
+  const qualityNotes = Array.isArray(latestBusinessInsights?.dataQuality?.notes)
+    ? latestBusinessInsights.dataQuality.notes.filter(note => typeof note === "string" && note.trim())
+    : [];
   const records = Number(coverage.recordsAnalysed || 0);
   const datasets = Number(coverage.datasetCount || 0);
-  if (records > 0 || datasets > 0) {
-    node.innerHTML = '<span class="analytics-readiness-mark" aria-hidden="true">✓</span><div><strong>' + records.toLocaleString() + ' records analysed across ' + datasets.toLocaleString() + ' datasets</strong><p>These records support the insights shown below. Revenue, customer and conversion metrics remain unavailable until their fields are reliably identified.</p></div>';
-  } else {
-    node.innerHTML = '<span class="analytics-readiness-mark" aria-hidden="true">↗</span><div><strong>Connect or import a business dataset</strong><p>BusinessFlow will analyse recognised fields and show metrics only when the underlying records support them.</p></div>';
-  }
+  const heading = records > 0 || datasets > 0
+    ? records.toLocaleString() + " records analysed across " + datasets.toLocaleString() + " datasets" +
+      (coverage.importsTruncated ? " · historical import cap reached" : "")
+    : "Connect or import a business dataset";
+  const description = records > 0
+    ? "These figures are calculated from saved imported records. Review the checks below before relying on financial totals or trends."
+    : "BusinessFlow analyses recognised fields and shows metrics only when the underlying records support them.";
+  const warningMarkup = qualityNotes.length
+    ? '<div class="analytics-data-quality"><strong>Data quality checks</strong><ul class="analytics-data-quality-notes">' +
+      qualityNotes.slice(0, 6).map(note => '<li>' + escapeHTML(note) + '</li>').join("") +
+      (qualityNotes.length > 6 ? '<li>' + (qualityNotes.length - 6) + ' additional checks are available in the saved dataset readout.</li>' : '') +
+      '</ul></div>'
+    : "";
+  node.innerHTML = '<span class="analytics-readiness-mark" aria-hidden="true">' +
+    (qualityNotes.length ? "!" : records > 0 || datasets > 0 ? "✓" : "↗") +
+    '</span><div><strong>' + escapeHTML(heading) + '</strong><p>' +
+    escapeHTML(description) + '</p>' + warningMarkup + '</div>';
 }
-
 function renderGoals() {
   renderGoalList(document.querySelector("#goal-list"));
   renderGoalList(document.querySelector("#all-goals-list"));
@@ -1659,7 +1673,7 @@ function renderAnalyticsRevenueTrend(result) {
       root.classList.add("chart-empty");
       const hasMultipleCurrencies = Array.isArray(metrics.revenueCurrencies) && metrics.revenueCurrencies.length > 1;
       const emptyMessage = hasMultipleCurrencies
-        ? "Revenue is available in multiple currencies. Select or filter one currency before viewing a combined monthly trend; the currencies are intentionally not added together."
+        ? "Revenue is available in multiple currencies. BusinessFlow keeps these totals separate and withholds a combined monthly trend; the revenue insight lists each currency separately."
         : "A verified revenue and date mapping across at least two distinct months is required to show a trend.";
       root.innerHTML = '<p class="empty-state">' + escapeHTML(emptyMessage) + '</p>';
       const noteNode = document.querySelector(selector === "#analytics-revenue-chart"
