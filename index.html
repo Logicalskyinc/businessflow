@@ -9,7 +9,7 @@
   <link rel="apple-touch-icon" href="assets/businessflow-mark.svg">
   <link rel="manifest" href="manifest.webmanifest">
   <title>BusinessFlow | Business Intelligence</title>
-  <link rel="stylesheet" href="style.css?v=28">
+  <link rel="stylesheet" href="style.css?v=29">
 </head>
 <body class="auth-pending">
   <div class="bf-loading-screen" id="bf-loading-screen" role="status" aria-live="polite" aria-label="Loading BusinessFlow">
@@ -23,18 +23,25 @@
         <span>BusinessFlow<small>BUSINESS INTELLIGENCE</small></span>
       </a>
 
-      <p class="nav-label">YOUR WORKSPACE</p>
-
       <nav class="navigation" aria-label="Main navigation">
-        <a href="#overview" class="nav-link active" data-page="overview"><span>⌂</span> Overview</a>
-        <a href="#analytics" class="nav-link" data-page="analytics"><span>▥</span> Analytics</a>
-        <a href="#grey" class="nav-link" data-page="grey"><span>✦</span> Grey</a>
-        <a href="#activity" class="nav-link" data-page="activity"><span>◷</span> Activity</a>
-        <a href="#experiments" class="nav-link" data-page="experiments"><span>◇</span> Experiments</a>
-        <a href="#goals" class="nav-link" data-page="goals"><span>◎</span> Goals</a>
-        <a href="#business-memory" class="nav-link" data-page="business-memory"><span>▤</span> Business Memory</a>
-        <a href="#connections" class="nav-link" data-page="connections"><span>⤴</span> Connections</a>
-        <a href="#data-import" class="nav-link" data-page="data-import"><span>⇧</span> Import data</a>
+        <div class="nav-group">
+          <p class="nav-label">WORKSPACE</p>
+          <a href="#overview" class="nav-link active" data-page="overview"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9"/><path d="M9 20v-6h6v6"/></svg></span><span class="nav-text">Overview</span></a>
+          <a href="#analytics" class="nav-link" data-page="analytics"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h17"/><path d="M8 15v-4"/><path d="M13 15V7"/><path d="M18 15V3"/></svg></span><span class="nav-text">Analytics</span></a>
+          <a href="#grey" class="nav-link" data-page="grey"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/></svg></span><span class="nav-text">Grey</span></a>
+        </div>
+        <div class="nav-group">
+          <p class="nav-label">OPERATIONS</p>
+          <a href="#activity" class="nav-link" data-page="activity"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span><span class="nav-text">Activity</span></a>
+          <a href="#experiments" class="nav-link" data-page="experiments"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4A2 2 0 0 0 19 18l-5-9V3"/><path d="M8 15h8"/></svg></span><span class="nav-text">Experiments</span></a>
+          <a href="#goals" class="nav-link" data-page="goals"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg></span><span class="nav-text">Goals</span></a>
+        </div>
+        <div class="nav-group">
+          <p class="nav-label">DATA &amp; TOOLS</p>
+          <a href="#business-memory" class="nav-link" data-page="business-memory"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span><span class="nav-text">Business Memory</span></a>
+          <a href="#connections" class="nav-link" data-page="connections"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="m8.7 10.5 6.6-3M8.7 13.5l6.6 3"/></svg></span><span class="nav-text">Connections</span></a>
+          <a href="#data-import" class="nav-link" data-page="data-import"><span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3"/><path d="m7 8 5-5 5 5"/><path d="M4 14v6h16v-6"/></svg></span><span class="nav-text">Import data</span></a>
+        </div>
       </nav>
 
       <div class="sidebar-bottom">
@@ -587,11 +594,11 @@
 
   <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close navigation" tabindex="-1"></button>
   <nav class="mobile-tabbar" aria-label="Quick navigation">
-    <a href="#overview" class="mobile-tab active" data-page="overview" aria-current="page"><span aria-hidden="true">⌂</span><small>Home</small></a>
-    <a href="#analytics" class="mobile-tab" data-page="analytics"><span aria-hidden="true">▥</span><small>Analytics</small></a>
-    <a href="#goals" class="mobile-tab" data-page="goals"><span aria-hidden="true">◎</span><small>Goals</small></a>
-    <a href="#grey" class="mobile-tab" data-page="grey"><span aria-hidden="true">✦</span><small>Grey</small></a>
-    <a href="#settings" class="mobile-tab" data-page="settings"><span aria-hidden="true">⚙</span><small>Settings</small></a>
+    <a href="#overview" class="mobile-tab active" data-page="overview" aria-current="page"><span class="mobile-tab-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9"/><path d="M9 20v-6h6v6"/></svg></span><small>Home</small></a>
+    <a href="#analytics" class="mobile-tab" data-page="analytics"><span class="mobile-tab-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h17"/><path d="M8 15v-4"/><path d="M13 15V7"/><path d="M18 15V3"/></svg></span><small>Analytics</small></a>
+    <a href="#goals" class="mobile-tab" data-page="goals"><span class="mobile-tab-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg></span><small>Goals</small></a>
+    <a href="#grey" class="mobile-tab" data-page="grey"><span class="mobile-tab-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/></svg></span><small>Grey</small></a>
+    <a href="#settings" class="mobile-tab" data-page="settings"><span class="mobile-tab-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1a1.7 1.7 0 0 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a1.7 1.7 0 0 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 0 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 0 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 0 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V4a1.7 1.7 0 0 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 0 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.2a1.7 1.7 0 0 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2.9Z"/></svg></span><small>Settings</small></a>
   </nav>
   <div class="bf-route-progress" id="bf-route-progress" aria-hidden="true"><span></span></div>
 
