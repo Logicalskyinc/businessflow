@@ -494,15 +494,29 @@ function renderAnalyticsDataReadiness() {
   const node = document.querySelector("#analytics-data-readiness");
   if (!node) return;
   const coverage = latestBusinessInsights?.coverage || {};
+  const qualityNotes = Array.isArray(latestBusinessInsights?.dataQuality?.notes)
+    ? latestBusinessInsights.dataQuality.notes.filter(note => typeof note === "string" && note.trim())
+    : [];
   const records = Number(coverage.recordsAnalysed || 0);
   const datasets = Number(coverage.datasetCount || 0);
-  if (records > 0 || datasets > 0) {
-    node.innerHTML = '<span class="analytics-readiness-mark" aria-hidden="true">✓</span><div><strong>' + records.toLocaleString() + ' records analysed across ' + datasets.toLocaleString() + ' datasets</strong><p>These records support the insights shown below. Revenue, customer and conversion metrics remain unavailable until their fields are reliably identified.</p></div>';
-  } else {
-    node.innerHTML = '<span class="analytics-readiness-mark" aria-hidden="true">↗</span><div><strong>Connect or import a business dataset</strong><p>BusinessFlow will analyse recognised fields and show metrics only when the underlying records support them.</p></div>';
-  }
+  const heading = records > 0 || datasets > 0
+    ? records.toLocaleString() + " records analysed across " + datasets.toLocaleString() + " datasets" +
+      (coverage.importsTruncated ? " · historical import cap reached" : "")
+    : "Connect or import a business dataset";
+  const description = records > 0
+    ? "These figures are calculated from saved imported records. Review the checks below before relying on financial totals or trends."
+    : "BusinessFlow analyses recognised fields and shows metrics only when the underlying records support them.";
+  const warningMarkup = qualityNotes.length
+    ? '<div class="analytics-data-quality"><strong>Data quality checks</strong><ul class="analytics-data-quality-notes">' +
+      qualityNotes.slice(0, 6).map(note => '<li>' + escapeHTML(note) + '</li>').join("") +
+      (qualityNotes.length > 6 ? '<li>' + (qualityNotes.length - 6) + ' additional checks are available in the saved dataset readout.</li>' : '') +
+      '</ul></div>'
+    : "";
+  node.innerHTML = '<span class="analytics-readiness-mark" aria-hidden="true">' +
+    (qualityNotes.length ? "!" : records > 0 || datasets > 0 ? "✓" : "↗") +
+    '</span><div><strong>' + escapeHTML(heading) + '</strong><p>' +
+    escapeHTML(description) + '</p>' + warningMarkup + '</div>';
 }
-
 function renderGoals() {
   renderGoalList(document.querySelector("#goal-list"));
   renderGoalList(document.querySelector("#all-goals-list"));
@@ -1623,41 +1637,149 @@ function renderDashboardMetrics(result) {
 function renderAnalyticsRevenueTrend(result) {
   const selectors = ["#analytics-revenue-chart", "#overview-revenue-chart"];
   const metrics = result?.metrics || {};
-  const points = Array.isArray(metrics.monthlyRevenue)
-    ? metrics.monthlyRevenue.filter(point =>
-        point && /^\d{4}-\d{2}$/.test(String(point.month)) &&
-        Number.isFinite(Number(point.total)) && Number(point.total) >= 0)
-    : [];
+  const rawPoints = Array.isArray(metrics.monthlyRevenue) ? metrics.monthlyRevenue : [];
+  const byMonth = new Map();
+
+  for (const point of rawPoints) {
+    if (!point || typeof point.month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(point.month)) continue;
+    if (point.total === null || point.total === undefined || point.total === "") continue;
+    const total = Number(point.total);
+    if (!Number.isFinite(total)) continue;
+    byMonth.set(point.month, { month: point.month, total });
+  }
+
+  const points = [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
+  const currency = String(metrics.revenueCurrency || result?.business?.currencyCode || "currency units");
+  const monthOrdinal = month => {
+    const [year, value] = month.split("-").map(Number);
+    return year * 12 + value - 1;
+  };
+  const formatAmount = value => new Intl.NumberFormat(undefined, {
+    maximumFractionDigits: 2
+  }).format(value);
+  const formatMonth = month => {
+    const [year, value] = month.split("-").map(Number);
+    return new Date(Date.UTC(year, value - 1, 1)).toLocaleDateString(undefined, {
+      month: "short", year: "numeric", timeZone: "UTC"
+    });
+  };
+
   selectors.forEach(selector => {
     const root = document.querySelector(selector);
     if (!root) return;
     root.classList.remove("chart-empty");
-    if (points.length < 2) {
+
+    if (points.length < 2 || monthOrdinal(points[0].month) === monthOrdinal(points[points.length - 1].month)) {
       root.classList.add("chart-empty");
-      root.innerHTML = '<p class="empty-state">A verified date and revenue mapping across at least two months is required to show a trend.</p>';
+      const hasMultipleCurrencies = Array.isArray(metrics.revenueCurrencies) && metrics.revenueCurrencies.length > 1;
+      const emptyMessage = hasMultipleCurrencies
+        ? "Revenue is available in multiple currencies. BusinessFlow keeps these totals separate and withholds a combined monthly trend; the revenue insight lists each currency separately."
+        : "A verified revenue and date mapping across at least two distinct months is required to show a trend.";
+      root.innerHTML = '<p class="empty-state">' + escapeHTML(emptyMessage) + '</p>';
+      const noteNode = document.querySelector(selector === "#analytics-revenue-chart"
+        ? "#analytics-revenue-chart-note" : "#overview-revenue-chart-note");
+      if (noteNode) noteNode.textContent = emptyMessage;
       return;
     }
-    const maximum = Math.max(...points.map(point => Number(point.total)), 0);
-    const rows = points.map(point => {
-      const date = new Date(String(point.month) + "-01T00:00:00");
-      const label = Number.isNaN(date.getTime()) ? String(point.month)
-        : date.toLocaleDateString(undefined, { month: "short", year: "numeric" });
-      const total = Number(point.total);
-      const width = maximum > 0 ? Math.max(1, Math.round(total / maximum * 100)) : 0;
-      const formatted = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(total);
-      return '<div class="revenue-trend-row"><div class="revenue-trend-label"><span>' +
-        escapeHTML(label) + '</span><strong>' + escapeHTML(formatted) + ' ' +
-        escapeHTML(metrics.revenueCurrency || result?.business?.currencyCode || "XOF") +
-        '</strong></div><div class="revenue-trend-track" role="img" aria-label="' +
-        escapeHTML(label + ": " + formatted) + '"><span style="width:' + width + '%"></span></div></div>';
+
+    const width = 920;
+    const height = 360;
+    const left = 88;
+    const right = 24;
+    const top = 24;
+    const bottom = 58;
+    const plotWidth = width - left - right;
+    const plotHeight = height - top - bottom;
+    const firstMonth = monthOrdinal(points[0].month);
+    const lastMonth = monthOrdinal(points[points.length - 1].month);
+    const minValue = Math.min(0, ...points.map(point => point.total));
+    const maxValue = Math.max(0, ...points.map(point => point.total));
+    const valueSpan = maxValue - minValue || 1;
+    const yMin = minValue - valueSpan * 0.08;
+    const yMax = maxValue + valueSpan * 0.08;
+    const xForMonth = month => left + ((monthOrdinal(month) - firstMonth) / (lastMonth - firstMonth)) * plotWidth;
+    const yForValue = value => top + ((yMax - value) / (yMax - yMin)) * plotHeight;
+    const tickCount = 4;
+    const grid = [];
+    for (let index = 0; index <= tickCount; index++) {
+      const value = yMin + ((yMax - yMin) * index / tickCount);
+      const y = yForValue(value);
+      grid.push(
+        '<line class="revenue-trend-grid-line" x1="' + left + '" y1="' + y.toFixed(2) +
+        '" x2="' + (width - right) + '" y2="' + y.toFixed(2) + '"></line>' +
+        '<text class="revenue-trend-y-label" x="' + (left - 12) + '" y="' + (y + 4).toFixed(2) +
+        '" text-anchor="end">' + escapeHTML(formatAmount(value)) + '</text>'
+      );
+    }
+
+    const firstYear = Number(points[0].month.slice(0, 4));
+    const lastYear = Number(points[points.length - 1].month.slice(0, 4));
+    const xTicks = new Map();
+    xTicks.set(points[0].month, formatMonth(points[0].month));
+    for (let year = firstYear; year <= lastYear; year++) {
+      const jan = String(year) + "-01";
+      if (monthOrdinal(jan) >= firstMonth && monthOrdinal(jan) <= lastMonth) {
+        xTicks.set(jan, String(year));
+      }
+    }
+    xTicks.set(points[points.length - 1].month, formatMonth(points[points.length - 1].month));
+    const xLabels = [...xTicks.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([month, label]) => {
+      const x = xForMonth(month);
+      return '<line class="revenue-trend-tick" x1="' + x.toFixed(2) + '" y1="' + (height - bottom) +
+        '" x2="' + x.toFixed(2) + '" y2="' + (height - bottom + 6) + '"></line>' +
+        '<text class="revenue-trend-x-label" x="' + x.toFixed(2) + '" y="' + (height - bottom + 25) +
+        '" text-anchor="middle">' + escapeHTML(label) + '</text>';
     }).join("");
-    root.innerHTML = '<div class="revenue-trend-list">' + rows + '</div>';
-  });
-  ["#analytics-revenue-chart-note", "#overview-revenue-chart-note"].forEach(selector => {
-    const note = document.querySelector(selector);
-    if (note) note.textContent = points.length >= 2
-      ? "Monthly totals calculated from saved imported records. This is not a live feed."
-      : "Imported snapshot only. A trend requires verified date and revenue mappings.";
+
+    const segments = [];
+    let currentSegment = [];
+    for (const point of points) {
+      if (currentSegment.length && monthOrdinal(point.month) - monthOrdinal(currentSegment[currentSegment.length - 1].month) > 1) {
+        segments.push(currentSegment);
+        currentSegment = [];
+      }
+      currentSegment.push(point);
+    }
+    if (currentSegment.length) segments.push(currentSegment);
+
+    const paths = segments.filter(segment => segment.length > 1).map(segment => {
+      const commands = segment.map((point, index) =>
+        (index === 0 ? "M" : "L") + xForMonth(point.month).toFixed(2) + " " + yForValue(point.total).toFixed(2)
+      ).join(" ");
+      return '<path class="revenue-trend-line" d="' + commands + '"></path>';
+    }).join("");
+
+    const pointsMarkup = points.map(point => {
+      const x = xForMonth(point.month);
+      const y = yForValue(point.total);
+      const label = formatMonth(point.month) + ": " + formatAmount(point.total) + " " + currency;
+      return '<circle class="revenue-trend-point" cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) +
+        '" r="4"><title>' + escapeHTML(label) + '</title></circle>';
+    }).join("");
+
+    const zeroY = yForValue(0);
+    const svg = '<svg class="revenue-trend-svg" viewBox="0 0 ' + width + " " + height +
+      '" role="img" aria-label="' + escapeHTML("Monthly revenue trend in " + currency) + '">' +
+      '<title>Monthly revenue trend</title>' +
+      '<desc>Imported monthly revenue values. Months with no imported records are shown as gaps and are not treated as zero.</desc>' +
+      grid.join("") +
+      '<line class="revenue-trend-zero-line" x1="' + left + '" y1="' + zeroY.toFixed(2) +
+      '" x2="' + (width - right) + '" y2="' + zeroY.toFixed(2) + '"></line>' +
+      paths + pointsMarkup + xLabels +
+      '<text class="revenue-trend-axis-title" x="18" y="' + (top + plotHeight / 2) +
+      '" text-anchor="middle" transform="rotate(-90 18 ' + (top + plotHeight / 2) + ')">Amount (' +
+      escapeHTML(currency) + ')</text></svg>';
+
+    const missingMonths = Array.isArray(metrics.monthlyRevenueMissingMonths)
+      ? metrics.monthlyRevenueMissingMonths.length : 0;
+    const note = missingMonths
+      ? "Observed months only. " + missingMonths + " month(s) without imported rows are shown as gaps, not zero revenue."
+      : "Monthly totals calculated from saved imported records. This is not a live feed.";
+    root.innerHTML = svg;
+    root.setAttribute("aria-describedby", selector.slice(1) + "-note");
+    const noteNode = document.querySelector(selector === "#analytics-revenue-chart"
+      ? "#analytics-revenue-chart-note" : "#overview-revenue-chart-note");
+    if (noteNode) noteNode.textContent = note;
   });
 }
 
@@ -2142,25 +2264,218 @@ async function loadSavedImports(){
   }catch(error){status.textContent=error.message||"Could not load saved datasets.";}
 }
 function buildDatasetReadout(dataset){
-  const mapping=dataset.column_mapping&&typeof dataset.column_mapping==="object"?dataset.column_mapping:{};
-  const sourceFor=field=>Object.keys(mapping).find(column=>mapping[column]===field);
-  const rows=Array.isArray(dataset.rows)?dataset.rows:[];
-  const cards=[{label:"Records imported",value:String(rows.length)}],notes=[];
-  const customerColumn=sourceFor("customer_name")||sourceFor("customer_id")||sourceFor("email")||sourceFor("phone");
-  if(customerColumn){const unique=new Set(rows.map(row=>String(row[customerColumn]??"").trim().toLowerCase()).filter(Boolean));cards.push({label:"Distinct customers",value:String(unique.size)});}
-  const revenueColumn=sourceFor("revenue");
-  if(revenueColumn){
-    const values=rows.map(row=>{const raw=String(row[revenueColumn]??"").trim();if(!raw)return null;const normalized=raw.replace(/,/g,"").replace(/[^0-9.\\-]/g,"");if(!normalized||normalized==="-"||normalized==="."||normalized==="-.")return null;const n=Number(normalized);return Number.isFinite(n)?n:null;}).filter(v=>v!==null);
-    if(values.length){const total=values.reduce((sum,v)=>sum+v,0);cards.push({label:"Total mapped amount",value:total.toLocaleString(undefined,{maximumFractionDigits:2})});cards.push({label:"Average amount",value:(total/values.length).toLocaleString(undefined,{maximumFractionDigits:2})});notes.push("Amount summary uses "+values.length+" numeric values from “"+revenueColumn+"”. Confirm the currency and meaning of this column before using it as revenue.");}
-    else notes.push("The mapped amount column “"+revenueColumn+"” contains no readable numeric values.");
-  }else notes.push("Map the column containing job prices, payments or sales amounts to “Revenue / amount” to calculate totals.");
-  const dateColumn=sourceFor("order_date");
-  if(dateColumn){const dates=rows.map(row=>new Date(row[dateColumn])).filter(d=>!Number.isNaN(d.getTime())).sort((a,b)=>a-b);if(dates.length)cards.push({label:"Date coverage",value:dates[0].toLocaleDateString()+" – "+dates[dates.length-1].toLocaleDateString()});}
-  const statusColumn=sourceFor("status");
-  if(statusColumn){const counts=new Map();rows.forEach(row=>{const value=String(row[statusColumn]??"").trim();if(value)counts.set(value,(counts.get(value)||0)+1);});if(counts.size)notes.push("Status breakdown: "+[...counts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,4).map(([label,count])=>label+": "+count).join(" · "));}
-  if(!customerColumn)notes.push("Map a customer/client name, ID, email or phone column to count distinct customers.");
-  if(!dateColumn)notes.push("Map your cleaning/job date column to show the period covered.");
-  return {cards,notes};
+  const mapping = dataset.column_mapping && typeof dataset.column_mapping === "object" ? dataset.column_mapping : {};
+  const sourceFor = field => Object.keys(mapping).find(column => mapping[column] === field);
+  const rows = Array.isArray(dataset.rows) ? dataset.rows : [];
+  const cards = [{ label: "Records imported", value: String(rows.length) }];
+  const notes = [];
+  const customerColumn = sourceFor("customer_name") || sourceFor("customer_id") || sourceFor("email") || sourceFor("phone");
+
+  if (customerColumn) {
+    const unique = new Set(rows.map(row => String(row[customerColumn] ?? "").trim().toLowerCase()).filter(Boolean));
+    cards.push({ label: "Distinct customers", value: String(unique.size) });
+  }
+
+  const revenueColumn = sourceFor("revenue");
+  if (revenueColumn) {
+    const columnCurrencyMatch = revenueColumn.match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD)$/i);
+    const columnCurrency = columnCurrencyMatch ? columnCurrencyMatch[1].toUpperCase() : null;
+    const workspaceCurrency = String(latestBusinessInsights?.business?.currencyCode || "").toUpperCase();
+    const buckets = new Map();
+    let missing = 0, invalid = 0, ambiguous = 0, currencyAmbiguous = 0, assumedWorkspaceCurrency = 0;
+
+    const parseAmount = value => {
+      if (value === null || value === undefined || String(value).trim() === "") return { status: "empty" };
+      if (typeof value === "number") return Number.isFinite(value) ? { status: "valid", value, currency: columnCurrency || "Unspecified" } : { status: "invalid" };
+      let raw = String(value).trim();
+      let negative = false;
+      if (/^\(.*\)$/.test(raw)) { negative = true; raw = raw.slice(1, -1).trim(); }
+      const codeMatch = raw.match(/\b(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL)\b/i);
+      const code = codeMatch ? codeMatch[1].toUpperCase() : null;
+      if (code && columnCurrency && code !== columnCurrency) return { status: "invalid" };
+      const symbolCurrency = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : raw.includes("₹") ? "INR" : null;
+      if (symbolCurrency && code && symbolCurrency !== code) return { status: "invalid" };
+      const columnCurrencyCodes = {
+        dollar_symbol: ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"],
+        yen_symbol: ["JPY", "CNY"],
+        franc_symbol: ["CHF"],
+        euro_symbol: ["EUR"],
+        pound_symbol: ["GBP"],
+        rupee_symbol: ["INR"],
+        cfa_currency: ["XOF", "XAF"]
+      };
+      const rawHasDollar = raw.includes("$");
+      const rawHasYen = raw.includes("¥");
+      const rawHasFranc = raw.includes("₣");
+      const rawHasEuro = raw.includes("€");
+      const rawHasPound = raw.includes("£");
+      const rawHasRupee = raw.includes("₹");
+      const rawHasCfa = /\b(?:FCFA|CFA)\b/i.test(raw);
+      const symbolReason = rawHasDollar ? "dollar_symbol" : rawHasYen ? "yen_symbol" :
+        rawHasFranc ? "franc_symbol" : rawHasEuro ? "euro_symbol" :
+        rawHasPound ? "pound_symbol" : rawHasRupee ? "rupee_symbol" :
+        rawHasCfa ? "cfa_currency" : null;
+      if (symbolReason && columnCurrency && !columnCurrencyCodes[symbolReason].includes(columnCurrency)) {
+        return { status: "currency_conflict" };
+      }
+      const hasCfaCode = /\b(?:FCFA|CFA)\b/i.test(raw);
+      const hasDollarSymbol = raw.includes("$");
+      const hasYenSymbol = raw.includes("¥");
+      const symbolResolvedByWorkspace =
+        (hasDollarSymbol && ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(workspaceCurrency)) ||
+        (hasYenSymbol && ["JPY", "CNY"].includes(workspaceCurrency)) ||
+        (rawHasFranc && workspaceCurrency === "CHF") ||
+        (hasCfaCode && ["XOF", "XAF"].includes(workspaceCurrency));
+      const currency = code || symbolCurrency || columnCurrency ||
+        (symbolResolvedByWorkspace ? workspaceCurrency : hasCfaCode ? "CFA" : workspaceCurrency || "Unspecified");
+      if (!code && !symbolReason && !columnCurrency && workspaceCurrency) assumedWorkspaceCurrency++;
+      if (((hasDollarSymbol || hasYenSymbol || rawHasFranc) && !code && !columnCurrency && !symbolResolvedByWorkspace && !symbolCurrency) ||
+          (hasCfaCode && !columnCurrency && !symbolResolvedByWorkspace)) return { status: "currency_ambiguous" };
+      raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD|FCFA|CFA)\b/gi, "");
+      raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
+      if (/^-/.test(raw)) { if (negative) return { status: "invalid" }; negative = true; raw = raw.slice(1).trim(); }
+      else if (/^\+/.test(raw)) { if (negative) return { status: "invalid" }; raw = raw.slice(1).trim(); }
+      else if (/-$/.test(raw)) { if (negative) return { status: "invalid" }; negative = true; raw = raw.slice(0, -1).trim(); }
+      if (/[+-]/.test(raw)) return { status: "invalid" };
+      if (raw.includes(" ")) {
+        if (!/^\d{1,3}(?: \d{3})+(?:[.,]\d+)?$/.test(raw)) return { status: "invalid" };
+        raw = raw.replace(/ /g, "");
+      }
+      if (!/^[\d.,]+$/.test(raw)) return { status: "invalid" };
+      const comma = raw.includes(",");
+      const dot = raw.includes(".");
+      let normalized = raw;
+      if (comma && dot) {
+        const decimal = raw.lastIndexOf(",") > raw.lastIndexOf(".") ? "," : ".";
+        const grouping = decimal === "," ? "." : ",";
+        const decimalIndex = raw.lastIndexOf(decimal);
+        const integer = raw.slice(0, decimalIndex);
+        const fraction = raw.slice(decimalIndex + 1);
+        if (!/^\d{1,6}$/.test(fraction)) return { status: "invalid" };
+        if (integer.includes(grouping) && !/^\d{1,3}(?:[,\.]\d{3})+$/.test(integer)) return { status: "invalid" };
+        normalized = integer.split(grouping).join("") + "." + fraction;
+      } else if (comma || dot) {
+        const separator = comma ? "," : ".";
+        const parts = raw.split(separator);
+        if (parts.length > 2) {
+          if (!/^\d{1,3}(?:[,\.]\d{3})+$/.test(raw)) return { status: "invalid" };
+          normalized = parts.join("");
+        } else {
+          const [integer, fraction] = parts;
+          if (!fraction || !/^\d{1,6}$/.test(fraction) || (integer && !/^\d+$/.test(integer))) return { status: "invalid" };
+          if (fraction.length === 3 && integer.length <= 3) return { status: "ambiguous" };
+          normalized = (integer || "0") + "." + fraction;
+        }
+      } else if (!/^\d+$/.test(raw)) return { status: "invalid" };
+      const parsed = Number((negative ? "-" : "") + normalized);
+      return Number.isFinite(parsed) ? { status: "valid", value: parsed, currency } : { status: "invalid" };
+    };
+
+    for (const row of rows) {
+      const parsed = parseAmount(row[revenueColumn]);
+      if (parsed.status === "empty") { missing++; continue; }
+      if (parsed.status === "ambiguous") { ambiguous++; continue; }
+      if (parsed.status === "currency_ambiguous") { currencyAmbiguous++; continue; }
+      if (parsed.status === "currency_conflict") { invalid++; continue; }
+      if (parsed.status !== "valid") { invalid++; continue; }
+      const bucket = buckets.get(parsed.currency) || { total: 0, count: 0 };
+      bucket.total += parsed.value;
+      bucket.count++;
+      buckets.set(parsed.currency, bucket);
+    }
+
+    if (buckets.size) {
+      for (const [currency, bucket] of [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        cards.push({
+          label: "Total mapped amount (" + currency + ")",
+          value: bucket.total.toLocaleString(undefined, { maximumFractionDigits: 2 })
+        });
+        cards.push({
+          label: "Average amount (" + currency + ")",
+          value: (bucket.total / bucket.count).toLocaleString(undefined, { maximumFractionDigits: 2 })
+        });
+      }
+      notes.push("Amounts are grouped by detected currency. Unmarked numeric values use the configured workspace currency; unresolved currency symbols are excluded for review.");
+    } else {
+      notes.push("The mapped amount column contains no safely readable amounts.");
+    }
+    if (missing) notes.push(missing + " amount cells are blank and were excluded.");
+    if (invalid) notes.push(invalid + " amount cells are invalid and were excluded.");
+    if (ambiguous) notes.push(ambiguous + " amount cells have ambiguous decimal/thousands separators and need review.");
+    if (currencyAmbiguous) notes.push(currencyAmbiguous + " amount cells use an ambiguous currency symbol or code without a reliable source/workspace currency.");
+    if (assumedWorkspaceCurrency) notes.push(assumedWorkspaceCurrency + " unmarked amount values were interpreted using workspace currency " + workspaceCurrency + ".");
+    if (columnCurrency) notes.push("The mapped source-column name indicates " + columnCurrency + ".");
+  } else {
+    notes.push("Map the column containing job prices, payments or sales amounts to “Revenue / amount” to calculate totals.");
+  }
+
+  const dateColumn = sourceFor("order_date");
+  if (dateColumn) {
+    const parsedDates = [];
+    let invalidDates = 0, ambiguousDates = 0, missingDates = 0;
+    for (const row of rows) {
+      const raw = String(row[dateColumn] ?? "").trim();
+      if (!raw) { missingDates++; continue; }
+      let iso = null;
+      let match = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T ])/);
+      if (match) {
+        const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+          iso = year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+        }
+      } else if (/^\d{5,6}$/.test(raw)) {
+        const serial = Number(raw);
+        if (serial >= 1 && serial <= 2958465) {
+          const date = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+          iso = date.getUTCFullYear() + "-" + String(date.getUTCMonth() + 1).padStart(2, "0") +
+            "-" + String(date.getUTCDate()).padStart(2, "0");
+        }
+      } else {
+        match = raw.match(/^(\d{1,2})[/. -](\d{1,2})[/. -](\d{2}|\d{4})$/);
+        if (match) {
+          const first = Number(match[1]), second = Number(match[2]);
+          const year = match[3].length === 2 ? (Number(match[3]) >= 70 ? 1900 : 2000) + Number(match[3]) : Number(match[3]);
+          let month = null, day = null;
+          if (first > 12 && second <= 12) { day = first; month = second; }
+          else if (second > 12 && first <= 12) { month = first; day = second; }
+          else if (first === second) { month = first; day = second; }
+          else if (first <= 12 && second <= 12) { ambiguousDates++; continue; }
+          if (month !== null) {
+            const date = new Date(Date.UTC(year, month - 1, day));
+            if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+              iso = year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+            }
+          }
+        }
+      }
+      if (iso) parsedDates.push(iso);
+      else invalidDates++;
+    }
+    parsedDates.sort();
+    if (parsedDates.length) cards.push({
+      label: "Date coverage",
+      value: new Date(parsedDates[0] + "T00:00:00Z").toLocaleDateString(undefined, { timeZone: "UTC" }) + " – " +
+        new Date(parsedDates[parsedDates.length - 1] + "T00:00:00Z").toLocaleDateString(undefined, { timeZone: "UTC" })
+    });
+    if (invalidDates) notes.push(invalidDates + " date cells are invalid and were excluded from coverage.");
+    if (ambiguousDates) notes.push(ambiguousDates + " date cells are ambiguous, for example day/month values where both parts are 12 or less.");
+    if (missingDates) notes.push(missingDates + " date cells are blank.");
+  }
+
+  const statusColumn = sourceFor("status");
+  if (statusColumn) {
+    const counts = new Map();
+    rows.forEach(row => {
+      const value = String(row[statusColumn] ?? "").trim();
+      if (value) counts.set(value, (counts.get(value) || 0) + 1);
+    });
+    if (counts.size) notes.push("Status breakdown: " + [...counts.entries()].sort((a,b) => b[1]-a[1]).slice(0,4)
+      .map(([label,count]) => label + ": " + count).join(" · "));
+  }
+  if (!customerColumn) notes.push("Map a customer/client name, ID, email or phone column to count distinct customers.");
+  if (!dateColumn) notes.push("Map your cleaning/job date column to show the period covered.");
+  return { cards, notes };
 }
 async function viewSavedImport(id){
   const cloud=window.BusinessFlowCloud?.getState?.(),panel=document.querySelector("#saved-import-detail");if(!cloud?.businessId||!panel)return;
