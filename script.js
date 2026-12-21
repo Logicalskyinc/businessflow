@@ -2278,7 +2278,7 @@ function buildDatasetReadout(dataset){
 
   const revenueColumn = sourceFor("revenue");
   if (revenueColumn) {
-    const columnCurrencyMatch = revenueColumn.match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL)$/i);
+    const columnCurrencyMatch = revenueColumn.match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD)$/i);
     const columnCurrency = columnCurrencyMatch ? columnCurrencyMatch[1].toUpperCase() : null;
     const buckets = new Map();
     let missing = 0, invalid = 0, ambiguous = 0, currencyAmbiguous = 0;
@@ -2329,11 +2329,11 @@ function buildDatasetReadout(dataset){
         (symbolResolvedByWorkspace ? workspaceCurrency : hasCfaCode ? "CFA" : "Unspecified");
       if (((hasDollarSymbol || hasYenSymbol) && !code && !columnCurrency && !symbolResolvedByWorkspace) ||
           (hasCfaCode && !columnCurrency && !symbolResolvedByWorkspace)) return { status: "currency_ambiguous" };
-      raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|FCFA|CFA)\b/gi, "");
+      raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD|FCFA|CFA)\b/gi, "");
       raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
-      if (/^-/.test(raw)) { negative = !negative; raw = raw.slice(1).trim(); }
-      else if (/^\+/.test(raw)) raw = raw.slice(1).trim();
-      else if (/-$/.test(raw)) { negative = !negative; raw = raw.slice(0, -1).trim(); }
+      if (/^-/.test(raw)) { if (negative) return { status: "invalid" }; negative = true; raw = raw.slice(1).trim(); }
+      else if (/^\+/.test(raw)) { if (negative) return { status: "invalid" }; raw = raw.slice(1).trim(); }
+      else if (/-$/.test(raw)) { if (negative) return { status: "invalid" }; negative = true; raw = raw.slice(0, -1).trim(); }
       if (/[+-]/.test(raw)) return { status: "invalid" };
       if (raw.includes(" ")) {
         if (!/^\d{1,3}(?: \d{3})+(?:[.,]\d+)?$/.test(raw)) return { status: "invalid" };
