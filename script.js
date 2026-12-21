@@ -1623,41 +1623,142 @@ function renderDashboardMetrics(result) {
 function renderAnalyticsRevenueTrend(result) {
   const selectors = ["#analytics-revenue-chart", "#overview-revenue-chart"];
   const metrics = result?.metrics || {};
-  const points = Array.isArray(metrics.monthlyRevenue)
-    ? metrics.monthlyRevenue.filter(point =>
-        point && /^\d{4}-\d{2}$/.test(String(point.month)) &&
-        Number.isFinite(Number(point.total)) && Number(point.total) >= 0)
-    : [];
+  const rawPoints = Array.isArray(metrics.monthlyRevenue) ? metrics.monthlyRevenue : [];
+  const byMonth = new Map();
+
+  for (const point of rawPoints) {
+    if (!point || typeof point.month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(point.month)) continue;
+    if (point.total === null || point.total === undefined || point.total === "") continue;
+    const total = Number(point.total);
+    if (!Number.isFinite(total)) continue;
+    byMonth.set(point.month, { month: point.month, total });
+  }
+
+  const points = [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
+  const currency = String(metrics.revenueCurrency || result?.business?.currencyCode || "currency units");
+  const monthOrdinal = month => {
+    const [year, value] = month.split("-").map(Number);
+    return year * 12 + value - 1;
+  };
+  const formatAmount = value => new Intl.NumberFormat(undefined, {
+    maximumFractionDigits: 2
+  }).format(value);
+  const formatMonth = month => {
+    const [year, value] = month.split("-").map(Number);
+    return new Date(Date.UTC(year, value - 1, 1)).toLocaleDateString(undefined, {
+      month: "short", year: "numeric", timeZone: "UTC"
+    });
+  };
+
   selectors.forEach(selector => {
     const root = document.querySelector(selector);
     if (!root) return;
     root.classList.remove("chart-empty");
-    if (points.length < 2) {
+
+    if (points.length < 2 || monthOrdinal(points[0].month) === monthOrdinal(points[points.length - 1].month)) {
       root.classList.add("chart-empty");
-      root.innerHTML = '<p class="empty-state">A verified date and revenue mapping across at least two months is required to show a trend.</p>';
+      root.innerHTML = '<p class="empty-state">A verified revenue and date mapping across at least two distinct months is required to show a trend.</p>';
       return;
     }
-    const maximum = Math.max(...points.map(point => Number(point.total)), 0);
-    const rows = points.map(point => {
-      const date = new Date(String(point.month) + "-01T00:00:00");
-      const label = Number.isNaN(date.getTime()) ? String(point.month)
-        : date.toLocaleDateString(undefined, { month: "short", year: "numeric" });
-      const total = Number(point.total);
-      const width = maximum > 0 ? Math.max(1, Math.round(total / maximum * 100)) : 0;
-      const formatted = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(total);
-      return '<div class="revenue-trend-row"><div class="revenue-trend-label"><span>' +
-        escapeHTML(label) + '</span><strong>' + escapeHTML(formatted) + ' ' +
-        escapeHTML(metrics.revenueCurrency || result?.business?.currencyCode || "XOF") +
-        '</strong></div><div class="revenue-trend-track" role="img" aria-label="' +
-        escapeHTML(label + ": " + formatted) + '"><span style="width:' + width + '%"></span></div></div>';
+
+    const width = 920;
+    const height = 360;
+    const left = 88;
+    const right = 24;
+    const top = 24;
+    const bottom = 58;
+    const plotWidth = width - left - right;
+    const plotHeight = height - top - bottom;
+    const firstMonth = monthOrdinal(points[0].month);
+    const lastMonth = monthOrdinal(points[points.length - 1].month);
+    const minValue = Math.min(0, ...points.map(point => point.total));
+    const maxValue = Math.max(0, ...points.map(point => point.total));
+    const valueSpan = maxValue - minValue || 1;
+    const yMin = minValue - valueSpan * 0.08;
+    const yMax = maxValue + valueSpan * 0.08;
+    const xForMonth = month => left + ((monthOrdinal(month) - firstMonth) / (lastMonth - firstMonth)) * plotWidth;
+    const yForValue = value => top + ((yMax - value) / (yMax - yMin)) * plotHeight;
+    const tickCount = 4;
+    const grid = [];
+    for (let index = 0; index <= tickCount; index++) {
+      const value = yMin + ((yMax - yMin) * index / tickCount);
+      const y = yForValue(value);
+      grid.push(
+        '<line class="revenue-trend-grid-line" x1="' + left + '" y1="' + y.toFixed(2) +
+        '" x2="' + (width - right) + '" y2="' + y.toFixed(2) + '"></line>' +
+        '<text class="revenue-trend-y-label" x="' + (left - 12) + '" y="' + (y + 4).toFixed(2) +
+        '" text-anchor="end">' + escapeHTML(formatAmount(value)) + '</text>'
+      );
+    }
+
+    const firstYear = Number(points[0].month.slice(0, 4));
+    const lastYear = Number(points[points.length - 1].month.slice(0, 4));
+    const xTicks = new Map();
+    xTicks.set(points[0].month, formatMonth(points[0].month));
+    for (let year = firstYear; year <= lastYear; year++) {
+      const jan = String(year) + "-01";
+      if (monthOrdinal(jan) >= firstMonth && monthOrdinal(jan) <= lastMonth) {
+        xTicks.set(jan, String(year));
+      }
+    }
+    xTicks.set(points[points.length - 1].month, formatMonth(points[points.length - 1].month));
+    const xLabels = [...xTicks.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([month, label]) => {
+      const x = xForMonth(month);
+      return '<line class="revenue-trend-tick" x1="' + x.toFixed(2) + '" y1="' + (height - bottom) +
+        '" x2="' + x.toFixed(2) + '" y2="' + (height - bottom + 6) + '"></line>' +
+        '<text class="revenue-trend-x-label" x="' + x.toFixed(2) + '" y="' + (height - bottom + 25) +
+        '" text-anchor="middle">' + escapeHTML(label) + '</text>';
     }).join("");
-    root.innerHTML = '<div class="revenue-trend-list">' + rows + '</div>';
-  });
-  ["#analytics-revenue-chart-note", "#overview-revenue-chart-note"].forEach(selector => {
-    const note = document.querySelector(selector);
-    if (note) note.textContent = points.length >= 2
-      ? "Monthly totals calculated from saved imported records. This is not a live feed."
-      : "Imported snapshot only. A trend requires verified date and revenue mappings.";
+
+    const segments = [];
+    let currentSegment = [];
+    for (const point of points) {
+      if (currentSegment.length && monthOrdinal(point.month) - monthOrdinal(currentSegment[currentSegment.length - 1].month) > 1) {
+        segments.push(currentSegment);
+        currentSegment = [];
+      }
+      currentSegment.push(point);
+    }
+    if (currentSegment.length) segments.push(currentSegment);
+
+    const paths = segments.filter(segment => segment.length > 1).map(segment => {
+      const commands = segment.map((point, index) =>
+        (index === 0 ? "M" : "L") + xForMonth(point.month).toFixed(2) + " " + yForValue(point.total).toFixed(2)
+      ).join(" ");
+      return '<path class="revenue-trend-line" d="' + commands + '"></path>';
+    }).join("");
+
+    const pointsMarkup = points.map(point => {
+      const x = xForMonth(point.month);
+      const y = yForValue(point.total);
+      const label = formatMonth(point.month) + ": " + formatAmount(point.total) + " " + currency;
+      return '<circle class="revenue-trend-point" cx="' + x.toFixed(2) + '" cy="' + y.toFixed(2) +
+        '" r="4"><title>' + escapeHTML(label) + '</title></circle>';
+    }).join("");
+
+    const zeroY = yForValue(0);
+    const svg = '<svg class="revenue-trend-svg" viewBox="0 0 ' + width + " " + height +
+      '" role="img" aria-label="' + escapeHTML("Monthly revenue trend in " + currency) + '">' +
+      '<title>Monthly revenue trend</title>' +
+      '<desc>Imported monthly revenue values. Months with no imported records are shown as gaps and are not treated as zero.</desc>' +
+      grid.join("") +
+      '<line class="revenue-trend-zero-line" x1="' + left + '" y1="' + zeroY.toFixed(2) +
+      '" x2="' + (width - right) + '" y2="' + zeroY.toFixed(2) + '"></line>' +
+      paths + pointsMarkup + xLabels +
+      '<text class="revenue-trend-axis-title" x="18" y="' + (top + plotHeight / 2) +
+      '" text-anchor="middle" transform="rotate(-90 18 ' + (top + plotHeight / 2) + ')">Amount (' +
+      escapeHTML(currency) + ')</text></svg>';
+
+    const missingMonths = Array.isArray(metrics.monthlyRevenueMissingMonths)
+      ? metrics.monthlyRevenueMissingMonths.length : 0;
+    const note = missingMonths
+      ? "Observed months only. " + missingMonths + " month(s) without imported rows are shown as gaps, not zero revenue."
+      : "Monthly totals calculated from saved imported records. This is not a live feed.";
+    root.innerHTML = svg;
+    root.setAttribute("aria-describedby", selector.slice(1) + "-note");
+    const noteNode = document.querySelector(selector === "#analytics-revenue-chart"
+      ? "#analytics-revenue-chart-note" : "#overview-revenue-chart-note");
+    if (noteNode) noteNode.textContent = note;
   });
 }
 
