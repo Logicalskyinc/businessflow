@@ -32,7 +32,6 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
     const fingerprint = createHash("sha256").update(fingerprintPayload).digest("hex");
     const previousImport = importFingerprints.get(fingerprint);
     if (previousImport) duplicateImportGroups.push({
-      fingerprint,
       names: [previousImport, String(dataset.name || dataset.source_filename || dataset.id || "Unnamed dataset")]
     });
     else importFingerprints.set(fingerprint, String(dataset.name || dataset.source_filename || dataset.id || "Unnamed dataset"));
@@ -93,12 +92,21 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
           invalidRevenueValues++;
         } else {
           const workspaceCurrency = String(profile.currency_code || "").toUpperCase();
-          const symbolCanUseWorkspaceCurrency =
-            (parsedAmount.currencyAmbiguousReason === "dollar_symbol" && ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(workspaceCurrency)) ||
-            (parsedAmount.currencyAmbiguousReason === "yen_symbol" && ["JPY", "CNY"].includes(workspaceCurrency)) ||
-            (parsedAmount.currencyAmbiguousReason === "franc_symbol" && workspaceCurrency === "CHF") ||
-            (parsedAmount.currencyAmbiguousReason === "cfa_currency" && ["XOF", "XAF"].includes(workspaceCurrency));
-          if (parsedAmount.currencyAmbiguous && !sourceColumnCurrency && !symbolCanUseWorkspaceCurrency) {
+          const symbolCurrencyCodes = {
+            dollar_symbol: ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"],
+            yen_symbol: ["JPY", "CNY"],
+            franc_symbol: ["CHF"],
+            cfa_currency: ["XOF", "XAF"]
+          };
+          const compatibleSymbolCurrencies = symbolCurrencyCodes[parsedAmount.currencyAmbiguousReason] || [];
+          const symbolCanUseWorkspaceCurrency = compatibleSymbolCurrencies.includes(workspaceCurrency);
+          const symbolConflictsWithColumn = Boolean(
+            parsedAmount.currencyAmbiguous && sourceColumnCurrency &&
+            !compatibleSymbolCurrencies.includes(sourceColumnCurrency)
+          );
+          if (symbolConflictsWithColumn) {
+            currencyConflictValues++;
+          } else if (parsedAmount.currencyAmbiguous && !sourceColumnCurrency && !symbolCanUseWorkspaceCurrency) {
             currencyAmbiguousValues++;
           } else if (parsedAmount.currencyCode && sourceColumnCurrency && parsedAmount.currencyCode !== sourceColumnCurrency) {
             currencyConflictValues++;
