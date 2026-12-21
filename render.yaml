@@ -15,7 +15,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: BUSINESSFLOW_ALLOWED_ORIGINS
-        value: https://logicalskyinc.github.io
+        value: https://logicalskyinc.github.io,https://businessflow-gba5.onrender.com,https://growthflow-7tyx.onrender.com
       - key: SUPABASE_URL
         value: https://xsembvcmcodcseqnpyrr.supabase.co
       - key: SUPABASE_ANON_KEY
