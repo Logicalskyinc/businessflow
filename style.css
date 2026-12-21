@@ -1223,3 +1223,24 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
   .mobile-tabbar { align-items: stretch; }
   .mobile-tab { min-height: 48px; }
 }
+
+
+/* Keyboard access: keep the skip link visible only when focused. */
+.skip-link {
+  position: fixed;
+  z-index: 1500;
+  top: 12px;
+  left: 12px;
+  transform: translateY(-160%);
+  padding: 11px 15px;
+  border: 2px solid #fff;
+  border-radius: 10px;
+  background: #19366d;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 750;
+  box-shadow: 0 5px 20px rgba(0,0,0,.2);
+  transition: transform .16s ease;
+}
+.skip-link:focus { transform: translateY(0); outline: 3px solid #9bb5ff; outline-offset: 2px; }
+#main-content:focus { outline: none; }
