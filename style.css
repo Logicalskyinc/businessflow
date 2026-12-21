@@ -1189,3 +1189,37 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
   .page.active { animation: none; }
   .metric-card, .primary-button, .secondary-button, .small-button, .nav-link { transition: none; }
 }
+
+
+/* BusinessFlow Interface Upgrade · Navigation system */
+.navigation { gap: 20px; }
+.nav-group { display: grid; gap: 4px; }
+.nav-group .nav-label { margin: 0 0 7px 11px; }
+.nav-link { position: relative; min-height: 44px; gap: 11px; padding: 8px 11px; }
+.nav-link .nav-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  border-radius: 9px;
+  background: rgba(255,255,255,.055);
+  color: #a9bad7;
+}
+.nav-link .nav-icon svg { display: block; }
+.nav-link .nav-text { min-width: 0; }
+.nav-link.active .nav-icon { color: #fff; background: rgba(111,145,255,.23); }
+.nav-link:focus-visible { outline: 2px solid #a9c0ff; outline-offset: 2px; }
+.mobile-tab { gap: 4px; }
+.mobile-tab-icon { display: grid; place-items: center; min-height: 22px; }
+.mobile-tab-icon svg { width: 19px; height: 19px; }
+.mobile-tab small { font-size: 10px; font-weight: 680; }
+.mobile-tab.active .mobile-tab-icon { transform: translateY(-1px); }
+@media (max-width: 760px) {
+  .navigation { gap: 17px; }
+  .nav-group { gap: 3px; }
+  .nav-group .nav-label { margin-bottom: 6px; }
+  .nav-link { min-height: 46px; }
+  .mobile-tabbar { align-items: stretch; }
+  .mobile-tab { min-height: 48px; }
+}
