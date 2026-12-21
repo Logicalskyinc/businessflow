@@ -2243,25 +2243,174 @@ async function loadSavedImports(){
   }catch(error){status.textContent=error.message||"Could not load saved datasets.";}
 }
 function buildDatasetReadout(dataset){
-  const mapping=dataset.column_mapping&&typeof dataset.column_mapping==="object"?dataset.column_mapping:{};
-  const sourceFor=field=>Object.keys(mapping).find(column=>mapping[column]===field);
-  const rows=Array.isArray(dataset.rows)?dataset.rows:[];
-  const cards=[{label:"Records imported",value:String(rows.length)}],notes=[];
-  const customerColumn=sourceFor("customer_name")||sourceFor("customer_id")||sourceFor("email")||sourceFor("phone");
-  if(customerColumn){const unique=new Set(rows.map(row=>String(row[customerColumn]??"").trim().toLowerCase()).filter(Boolean));cards.push({label:"Distinct customers",value:String(unique.size)});}
-  const revenueColumn=sourceFor("revenue");
-  if(revenueColumn){
-    const values=rows.map(row=>{const raw=String(row[revenueColumn]??"").trim();if(!raw)return null;const normalized=raw.replace(/,/g,"").replace(/[^0-9.\\-]/g,"");if(!normalized||normalized==="-"||normalized==="."||normalized==="-.")return null;const n=Number(normalized);return Number.isFinite(n)?n:null;}).filter(v=>v!==null);
-    if(values.length){const total=values.reduce((sum,v)=>sum+v,0);cards.push({label:"Total mapped amount",value:total.toLocaleString(undefined,{maximumFractionDigits:2})});cards.push({label:"Average amount",value:(total/values.length).toLocaleString(undefined,{maximumFractionDigits:2})});notes.push("Amount summary uses "+values.length+" numeric values from “"+revenueColumn+"”. Confirm the currency and meaning of this column before using it as revenue.");}
-    else notes.push("The mapped amount column “"+revenueColumn+"” contains no readable numeric values.");
-  }else notes.push("Map the column containing job prices, payments or sales amounts to “Revenue / amount” to calculate totals.");
-  const dateColumn=sourceFor("order_date");
-  if(dateColumn){const dates=rows.map(row=>new Date(row[dateColumn])).filter(d=>!Number.isNaN(d.getTime())).sort((a,b)=>a-b);if(dates.length)cards.push({label:"Date coverage",value:dates[0].toLocaleDateString()+" – "+dates[dates.length-1].toLocaleDateString()});}
-  const statusColumn=sourceFor("status");
-  if(statusColumn){const counts=new Map();rows.forEach(row=>{const value=String(row[statusColumn]??"").trim();if(value)counts.set(value,(counts.get(value)||0)+1);});if(counts.size)notes.push("Status breakdown: "+[...counts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,4).map(([label,count])=>label+": "+count).join(" · "));}
-  if(!customerColumn)notes.push("Map a customer/client name, ID, email or phone column to count distinct customers.");
-  if(!dateColumn)notes.push("Map your cleaning/job date column to show the period covered.");
-  return {cards,notes};
+  const mapping = dataset.column_mapping && typeof dataset.column_mapping === "object" ? dataset.column_mapping : {};
+  const sourceFor = field => Object.keys(mapping).find(column => mapping[column] === field);
+  const rows = Array.isArray(dataset.rows) ? dataset.rows : [];
+  const cards = [{ label: "Records imported", value: String(rows.length) }];
+  const notes = [];
+  const customerColumn = sourceFor("customer_name") || sourceFor("customer_id") || sourceFor("email") || sourceFor("phone");
+
+  if (customerColumn) {
+    const unique = new Set(rows.map(row => String(row[customerColumn] ?? "").trim().toLowerCase()).filter(Boolean));
+    cards.push({ label: "Distinct customers", value: String(unique.size) });
+  }
+
+  const revenueColumn = sourceFor("revenue");
+  if (revenueColumn) {
+    const columnCurrencyMatch = revenueColumn.match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL)$/i);
+    const columnCurrency = columnCurrencyMatch ? columnCurrencyMatch[1].toUpperCase() : null;
+    const buckets = new Map();
+    let missing = 0, invalid = 0, ambiguous = 0, currencyAmbiguous = 0;
+
+    const parseAmount = value => {
+      if (value === null || value === undefined || String(value).trim() === "") return { status: "empty" };
+      if (typeof value === "number") return Number.isFinite(value) ? { status: "valid", value, currency: columnCurrency || "Unspecified" } : { status: "invalid" };
+      let raw = String(value).trim();
+      let negative = false;
+      if (/^\(.*\)$/.test(raw)) { negative = true; raw = raw.slice(1, -1).trim(); }
+      const codeMatch = raw.match(/\b(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL)\b/i);
+      const code = codeMatch ? codeMatch[1].toUpperCase() : null;
+      if (code && columnCurrency && code !== columnCurrency) return { status: "invalid" };
+      const symbolCurrency = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : null;
+      if (symbolCurrency && code && symbolCurrency !== code) return { status: "invalid" };
+      const currency = code || symbolCurrency || columnCurrency || "Unspecified";
+      if (raw.includes("$") && !code && !columnCurrency) return { status: "currency_ambiguous" };
+      raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|FCFA|CFA)\b/gi, "");
+      raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
+      if (/^-/.test(raw)) { negative = !negative; raw = raw.slice(1).trim(); }
+      else if (/^\+/.test(raw)) raw = raw.slice(1).trim();
+      else if (/-$/.test(raw)) { negative = !negative; raw = raw.slice(0, -1).trim(); }
+      if (/[+-]/.test(raw)) return { status: "invalid" };
+      if (raw.includes(" ")) {
+        if (!/^\d{1,3}(?: \d{3})+(?:[.,]\d+)?$/.test(raw)) return { status: "invalid" };
+        raw = raw.replace(/ /g, "");
+      }
+      if (!/^[\d.,]+$/.test(raw)) return { status: "invalid" };
+      const comma = raw.includes(",");
+      const dot = raw.includes(".");
+      let normalized = raw;
+      if (comma && dot) {
+        const decimal = raw.lastIndexOf(",") > raw.lastIndexOf(".") ? "," : ".";
+        const grouping = decimal === "," ? "." : ",";
+        const decimalIndex = raw.lastIndexOf(decimal);
+        const integer = raw.slice(0, decimalIndex);
+        const fraction = raw.slice(decimalIndex + 1);
+        if (!/^\d{1,6}$/.test(fraction)) return { status: "invalid" };
+        if (integer.includes(grouping) && !/^\d{1,3}(?:[,\.]\d{3})+$/.test(integer)) return { status: "invalid" };
+        normalized = integer.split(grouping).join("") + "." + fraction;
+      } else if (comma || dot) {
+        const separator = comma ? "," : ".";
+        const parts = raw.split(separator);
+        if (parts.length > 2) {
+          if (!/^\d{1,3}(?:[,\.]\d{3})+$/.test(raw)) return { status: "invalid" };
+          normalized = parts.join("");
+        } else {
+          const [integer, fraction] = parts;
+          if (!fraction || !/^\d{1,6}$/.test(fraction) || (integer && !/^\d+$/.test(integer))) return { status: "invalid" };
+          if (fraction.length === 3 && integer.length <= 3) return { status: "ambiguous" };
+          normalized = (integer || "0") + "." + fraction;
+        }
+      } else if (!/^\d+$/.test(raw)) return { status: "invalid" };
+      const parsed = Number((negative ? "-" : "") + normalized);
+      return Number.isFinite(parsed) ? { status: "valid", value: parsed, currency } : { status: "invalid" };
+    };
+
+    for (const row of rows) {
+      const parsed = parseAmount(row[revenueColumn]);
+      if (parsed.status === "empty") { missing++; continue; }
+      if (parsed.status === "ambiguous") { ambiguous++; continue; }
+      if (parsed.status === "currency_ambiguous") { currencyAmbiguous++; continue; }
+      if (parsed.status !== "valid") { invalid++; continue; }
+      const bucket = buckets.get(parsed.currency) || { total: 0, count: 0 };
+      bucket.total += parsed.value;
+      bucket.count++;
+      buckets.set(parsed.currency, bucket);
+    }
+
+    if (buckets.size) {
+      for (const [currency, bucket] of [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        cards.push({
+          label: "Total mapped amount (" + currency + ")",
+          value: bucket.total.toLocaleString(undefined, { maximumFractionDigits: 2 })
+        });
+        cards.push({
+          label: "Average amount (" + currency + ")",
+          value: (bucket.total / bucket.count).toLocaleString(undefined, { maximumFractionDigits: 2 })
+        });
+      }
+      notes.push("Amounts are grouped by detected currency. Unspecified values have not been relabelled as the workspace currency.");
+    } else {
+      notes.push("The mapped amount column contains no safely readable amounts.");
+    }
+    if (missing) notes.push(missing + " amount cells are blank and were excluded.");
+    if (invalid) notes.push(invalid + " amount cells are invalid and were excluded.");
+    if (ambiguous) notes.push(ambiguous + " amount cells have ambiguous decimal/thousands separators and need review.");
+    if (currencyAmbiguous) notes.push(currencyAmbiguous + " amount cells use a dollar symbol without a currency code or source-column currency suffix.");
+    if (columnCurrency) notes.push("The mapped source-column name indicates " + columnCurrency + ".");
+  } else {
+    notes.push("Map the column containing job prices, payments or sales amounts to “Revenue / amount” to calculate totals.");
+  }
+
+  const dateColumn = sourceFor("order_date");
+  if (dateColumn) {
+    const parsedDates = [];
+    let invalidDates = 0, ambiguousDates = 0, missingDates = 0;
+    for (const row of rows) {
+      const raw = String(row[dateColumn] ?? "").trim();
+      if (!raw) { missingDates++; continue; }
+      let iso = null;
+      let match = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T ])/);
+      if (match) {
+        const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+          iso = year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+        }
+      } else {
+        match = raw.match(/^(\d{1,2})[/. -](\d{1,2})[/. -](\d{2}|\d{4})$/);
+        if (match) {
+          const first = Number(match[1]), second = Number(match[2]);
+          const year = match[3].length === 2 ? (Number(match[3]) >= 70 ? 1900 : 2000) + Number(match[3]) : Number(match[3]);
+          let month = null, day = null;
+          if (first > 12 && second <= 12) { day = first; month = second; }
+          else if (second > 12 && first <= 12) { month = first; day = second; }
+          else if (first === second) { month = first; day = second; }
+          else if (first <= 12 && second <= 12) { ambiguousDates++; continue; }
+          if (month !== null) {
+            const date = new Date(Date.UTC(year, month - 1, day));
+            if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
+              iso = year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+            }
+          }
+        }
+      }
+      if (iso) parsedDates.push(iso);
+      else invalidDates++;
+    }
+    parsedDates.sort();
+    if (parsedDates.length) cards.push({
+      label: "Date coverage",
+      value: new Date(parsedDates[0] + "T00:00:00Z").toLocaleDateString() + " – " +
+        new Date(parsedDates[parsedDates.length - 1] + "T00:00:00Z").toLocaleDateString()
+    });
+    if (invalidDates) notes.push(invalidDates + " date cells are invalid and were excluded from coverage.");
+    if (ambiguousDates) notes.push(ambiguousDates + " date cells are ambiguous, for example day/month values where both parts are 12 or less.");
+    if (missingDates) notes.push(missingDates + " date cells are blank.");
+  }
+
+  const statusColumn = sourceFor("status");
+  if (statusColumn) {
+    const counts = new Map();
+    rows.forEach(row => {
+      const value = String(row[statusColumn] ?? "").trim();
+      if (value) counts.set(value, (counts.get(value) || 0) + 1);
+    });
+    if (counts.size) notes.push("Status breakdown: " + [...counts.entries()].sort((a,b) => b[1]-a[1]).slice(0,4)
+      .map(([label,count]) => label + ": " + count).join(" · "));
+  }
+  if (!customerColumn) notes.push("Map a customer/client name, ID, email or phone column to count distinct customers.");
+  if (!dateColumn) notes.push("Map your cleaning/job date column to show the period covered.");
+  return { cards, notes };
 }
 async function viewSavedImport(id){
   const cloud=window.BusinessFlowCloud?.getState?.(),panel=document.querySelector("#saved-import-detail");if(!cloud?.businessId||!panel)return;
