@@ -241,3 +241,38 @@ test("flags exact duplicate imports without silently dropping either dataset", (
   assert.equal(result.dataQuality.duplicateImportCount, 1);
   assert.ok(result.dataQuality.notes.some(note => note.includes("All copies remain included")));
 });
+
+
+test("resolves CFA amounts only against an explicit XOF or XAF workspace currency", () => {
+  const result = buildBusinessInsights({
+    profile: { ...profile, currency_code: "XOF" },
+    imports: [{ id: "cfa-1", name: "CFA sales", row_count: 1,
+      column_mapping: { Amount: "revenue", Date: "order_date" },
+      rows: [{ Amount: "6 130 FCFA", Date: "2026-01-01" }] }]
+  });
+  assert.equal(result.metrics.revenueTotal, 6130);
+  assert.equal(result.metrics.revenueCurrency, "XOF");
+  assert.equal(result.dataQuality.currencyAmbiguousValues, 0);
+});
+
+test("does not treat a generic dollar symbol as XOF revenue", () => {
+  const result = buildBusinessInsights({
+    profile: { ...profile, currency_code: "XOF" },
+    imports: [{ id: "dollar-1", name: "Unclear dollar sales", row_count: 1,
+      column_mapping: { Amount: "revenue", Date: "order_date" },
+      rows: [{ Amount: "$20.00", Date: "2026-01-01" }] }]
+  });
+  assert.equal(result.metrics.revenueTotal, null);
+  assert.equal(result.dataQuality.currencyAmbiguousValues, 1);
+});
+
+test("rejects currency symbols that conflict with the mapped source currency", () => {
+  const result = buildBusinessInsights({
+    profile: { ...profile, currency_code: "XOF" },
+    imports: [{ id: "currency-conflict-1", name: "Conflicting source", row_count: 1,
+      column_mapping: { Amount_XOF: "revenue", Date: "order_date" },
+      rows: [{ Amount_XOF: "$20.00", Date: "2026-01-01" }] }]
+  });
+  assert.equal(result.metrics.revenueTotal, null);
+  assert.equal(result.dataQuality.currencyConflictValues, 1);
+});
