@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { inferCurrencyFromColumn, parseFinancialAmount, parseFinancialDate } from "./financial-parsing.js";
 
 const uniqueText = value => String(value ?? "").trim().toLowerCase();
 
 export function buildBusinessInsights({ profile, imports = [], goals = [], experiments = [], memory = [] }) {
   const rows = [], datasetNames = [], additionalColumnFindings = [];
+  const importFingerprints = new Map();
+  const duplicateImportGroups = [];
   let revenueMapped = false, revenueDateMapped = false, customerMapped = false, productMapped = false, dateMapped = false;
   const revenueSourceColumns = new Set();
   let missingRevenueValues = 0, invalidRevenueValues = 0, ambiguousRevenueValues = 0;
@@ -13,6 +16,26 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
   const customerIds = new Set(), customerFrequency = new Map(), productFrequency = new Map(), dateValues = [];
   for (const dataset of imports) {
     const mapping = dataset.column_mapping && typeof dataset.column_mapping === "object" ? dataset.column_mapping : {};
+    const datasetRows = Array.isArray(dataset.rows) ? dataset.rows : [];
+    const stableSerialize = value => {
+      if (Array.isArray(value)) return "[" + value.map(stableSerialize).join(",") + "]";
+      if (value && typeof value === "object") {
+        return "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + stableSerialize(value[key])).join(",") + "}";
+      }
+      return JSON.stringify(value);
+    };
+    const fingerprintPayload = stableSerialize({
+      columns: Array.isArray(dataset.columns) ? [...dataset.columns].sort() : [],
+      mapping: Object.fromEntries(Object.entries(mapping).sort(([left], [right]) => left.localeCompare(right))),
+      rows: datasetRows.map(stableSerialize).sort()
+    });
+    const fingerprint = createHash("sha256").update(fingerprintPayload).digest("hex");
+    const previousImport = importFingerprints.get(fingerprint);
+    if (previousImport) duplicateImportGroups.push({
+      fingerprint,
+      names: [previousImport, String(dataset.name || dataset.source_filename || dataset.id || "Unnamed dataset")]
+    });
+    else importFingerprints.set(fingerprint, String(dataset.name || dataset.source_filename || dataset.id || "Unnamed dataset"));
     const fields = {};
     for (const [column, field] of Object.entries(mapping)) if (field) fields[field] = column;
     revenueMapped ||= Boolean(fields.revenue);
@@ -23,7 +46,6 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
     productMapped ||= Boolean(fields.product);
     dateMapped ||= Boolean(fields.order_date);
     datasetNames.push({ id: dataset.id, name: dataset.name, filename: dataset.source_filename, rowCount: dataset.row_count });
-    const datasetRows = Array.isArray(dataset.rows) ? dataset.rows : [];
     const mappedColumns = new Set(Object.values(fields).filter(Boolean));
     const sourceColumns = Array.isArray(dataset.columns) && dataset.columns.length
       ? dataset.columns.map(column => typeof column === "string" ? column : column?.name).filter(Boolean)
@@ -267,7 +289,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
   return {
     status: "ok", engine: "businessflow_rules_v1", generatedAt: new Date().toISOString(),
     business: { id: profile.id, name: profile.name, currencyCode: profile.currency_code || "XOF", primaryGoal: profile.primary_goal || null },
-    coverage: { datasetCount: imports.length, recordsAnalysed: rows.length, goalsCount: goals.length, activeGoalsCount: activeGoals.length,
+    coverage: { datasetCount: imports.length, recordsAnalysed: rows.length, duplicateDatasetCount: duplicateImportGroups.length, goalsCount: goals.length, activeGoalsCount: activeGoals.length,
       experimentsCount: experiments.length, activeExperimentsCount: activeExperiments.length, memoryCount: memory.length },
     metrics: {
       revenueTotal: !revenueMapped || !revenueValueCount || sourceCurrencies.length !== 1
@@ -288,6 +310,8 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
     },
     dataQuality: {
       revenueMapped, revenueDateMapped, customerMapped, productMapped, dateMapped,
+      duplicateImportCount: duplicateImportGroups.length,
+      duplicateImportGroups,
       missingRevenueValues, invalidRevenueValues, ambiguousRevenueValues,
       currencyAmbiguousValues, currencyConflictValues,
       missingDateValues, invalidDateValues, ambiguousDateValues,
@@ -304,7 +328,10 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         ...(missingDateValues ? [missingDateValues + " date cells are blank and were excluded from monthly grouping."] : []),
         ...(invalidDateValues ? [invalidDateValues + " date cells are invalid and were excluded from monthly grouping."] : []),
         ...(ambiguousDateValues ? [ambiguousDateValues + " date cells are ambiguous and need an explicit date format."] : []),
-        ...(missingRevenueMonths.length ? ["No imported rows were found in " + missingRevenueMonths.length + " months between observed months; these are not assumed to be zero."] : [])
+        ...(missingRevenueMonths.length ? ["No imported rows were found in " + missingRevenueMonths.length + " months between observed months; these are not assumed to be zero."] : []),
+        ...(duplicateImportGroups.length ? [
+          duplicateImportGroups.length + " exact duplicate dataset import(s) were detected. All copies remain included in totals to avoid silently discarding records; review these imports because they may double-count transactions."
+        ] : [])
       ]
     },
     goals: progressGoals, insights
