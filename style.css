@@ -1320,6 +1320,7 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
 }
 @media (max-width: 600px) {
   .overview-section-heading { align-items: flex-start; flex-direction: column; gap: 9px; }
+  .overview-pulse-columns { grid-template-columns: minmax(0,1fr); }
   .overview-insights-grid { gap: 14px; margin-bottom: 16px; }
   .overview-workspace-status .pulse-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .overview-workspace-status .workspace-shortcuts > button { flex: 1 1 100%; }
