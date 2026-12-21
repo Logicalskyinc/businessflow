@@ -116,7 +116,7 @@ businessIntelligenceRouter.get("/insights", requireAuthenticatedUser, async (req
     if (!uuid(businessId)) return bad(res, ["business_id must be a valid UUID."]);
     const importSnapshotAt = new Date().toISOString();
     const importPageSize = 25;
-    const maximumImportsForAnalysis = 500;
+    const maximumImportsForAnalysis = 100;
     const importColumns = "id,name,source_filename,column_mapping,rows,row_count,created_at";
     const [profileResult, firstImportsResult, goalsResult, experimentsResult, memoryResult] = await Promise.all([
       req.supabase.from("businessflow_profiles").select("id,name,currency_code,primary_goal").eq("id", businessId).maybeSingle(),
