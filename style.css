@@ -1295,7 +1295,7 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
   grid-template-columns: repeat(2,minmax(0,1fr));
   margin: 14px 0 18px;
 }
-.overview-pulse-columns { display: grid; gap: 16px; }
+.overview-pulse-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
 .overview-pulse-columns h3 {
   margin: 0 0 9px;
   color: #52617a;
