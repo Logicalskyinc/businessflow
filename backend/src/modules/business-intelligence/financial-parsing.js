@@ -1,6 +1,6 @@
 const KNOWN_CURRENCIES = new Set([
   "USD", "EUR", "GBP", "XOF", "XAF", "CAD", "AUD", "CHF", "JPY",
-  "NGN", "GHS", "KES", "ZAR", "MAD", "CNY", "INR", "BRL"
+  "NGN", "GHS", "KES", "ZAR", "MAD", "CNY", "INR", "BRL", "NZD", "SGD", "HKD"
 ]);
 
 const pad = value => String(value).padStart(2, "0");
@@ -160,7 +160,7 @@ export function parseFinancialAmount(input) {
  * source-column name. It deliberately does not infer from a generic "$".
  */
 export function inferCurrencyFromColumn(column) {
-  const match = String(column || "").match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL)$/i);
+  const match = String(column || "").match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD)$/i);
   return match ? match[1].toUpperCase() : null;
 }
 
