@@ -55,12 +55,19 @@ export function parseFinancialAmount(input) {
   if (explicitCodes.length > 1) return invalidAmount();
 
   const hasDollarSymbol = raw.includes("$");
-  const symbolCode = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : null;
+  const hasYenSymbol = raw.includes("¥");
+  const hasFrancSymbol = raw.includes("₣");
+  const hasCfaCode = currencyTokens.some(token => token === "CFA" || token === "FCFA");
+  const symbolCode = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : raw.includes("₹") ? "INR" : null;
   if (symbolCode && explicitCodes.length && explicitCodes[0] !== symbolCode) return invalidAmount();
 
   let currencyCode = explicitCodes[0] || symbolCode || null;
-  let currencyAmbiguous = (hasDollarSymbol && !currencyCode) ||
-    (currencyTokens.some(token => token === "CFA" || token === "FCFA") && !currencyCode);
+  let currencyAmbiguousReason = null;
+  if (!currencyCode && hasDollarSymbol) currencyAmbiguousReason = "dollar_symbol";
+  else if (!currencyCode && hasYenSymbol) currencyAmbiguousReason = "yen_symbol";
+  else if (!currencyCode && hasFrancSymbol) currencyAmbiguousReason = "franc_symbol";
+  else if (!currencyCode && hasCfaCode) currencyAmbiguousReason = "cfa_currency";
+  const currencyAmbiguous = Boolean(currencyAmbiguousReason);
 
   raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|FCFA|CFA)\b/gi, "");
   raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
@@ -136,7 +143,7 @@ export function parseFinancialAmount(input) {
         return invalidAmount();
       } else if (fractionPart.length === 3 && integerPart.length <= 3) {
         return {
-          value: null, status: "ambiguous", currencyCode, currencyAmbiguous
+          value: null, status: "ambiguous", currencyCode, currencyAmbiguous, currencyAmbiguousReason
         };
       } else {
         normalized = integerPart + "." + fractionPart;
@@ -183,7 +190,6 @@ export function parseFinancialDate(input) {
   const raw = String(input).trim();
   if (!raw) return { date: null, month: null, status: "empty" };
 
-  const iso = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T ]) /);
   const isoDate = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T ])/);
   if (isoDate) {
     return validCalendarDate(Number(isoDate[1]), Number(isoDate[2]), Number(isoDate[3])) ||
