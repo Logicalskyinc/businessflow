@@ -1244,3 +1244,83 @@ button, a, .panel, .metric-card { -webkit-tap-highlight-color: transparent; }
 }
 .skip-link:focus { transform: translateY(0); outline: 3px solid #9bb5ff; outline-offset: 2px; }
 #main-content:focus { outline: none; }
+
+
+/* Executive Dashboard 2.0: evidence-led overview panels */
+.overview-section-heading { align-items: flex-end; }
+.snapshot-label, .panel-context-label {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid #e2e9f5;
+  border-radius: 999px;
+  background: #f8faff;
+  color: #687995;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+.overview-insights-grid {
+  display: grid;
+  grid-template-columns: minmax(0,1.05fr) minmax(0,1fr);
+  align-items: stretch;
+  gap: 18px;
+  margin: 0 0 22px;
+}
+.overview-insights-grid > .panel { min-width: 0; margin: 0; }
+.overview-trend-panel { display: flex; flex-direction: column; }
+.overview-trend-panel .panel-heading { margin-bottom: 12px; }
+.overview-trend-panel .chart {
+  display: flex;
+  flex: 1;
+  min-height: 230px;
+  align-items: center;
+}
+.overview-trend-panel .chart-empty { justify-content: center; }
+.overview-trend-panel .chart .empty-state {
+  max-width: 340px;
+  margin: 0 auto;
+  border: 0;
+  background: transparent;
+  text-align: center;
+}
+.overview-trend-panel .chart-disclaimer {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.overview-workspace-status .pulse-metrics {
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  margin: 14px 0 18px;
+}
+.overview-pulse-columns { display: grid; gap: 16px; }
+.overview-pulse-columns h3 {
+  margin: 0 0 9px;
+  color: #52617a;
+  font-size: 11px;
+  font-weight: 750;
+}
+.overview-pulse-columns .pulse-goal-list,
+.overview-pulse-columns .pulse-activity-list { display: grid; gap: 8px; }
+.overview-pulse-columns .pulse-empty {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed #dfe6f1;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.overview-workspace-status .workspace-shortcuts { margin-top: 16px; }
+@media (max-width: 980px) {
+  .overview-insights-grid { grid-template-columns: minmax(0,1fr); }
+  .overview-trend-panel .chart { min-height: 190px; }
+}
+@media (max-width: 600px) {
+  .overview-section-heading { align-items: flex-start; flex-direction: column; gap: 9px; }
+  .overview-insights-grid { gap: 14px; margin-bottom: 16px; }
+  .overview-workspace-status .pulse-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .overview-workspace-status .workspace-shortcuts > button { flex: 1 1 100%; }
+}
