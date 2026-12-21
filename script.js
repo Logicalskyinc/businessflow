@@ -1657,7 +1657,14 @@ function renderAnalyticsRevenueTrend(result) {
 
     if (points.length < 2 || monthOrdinal(points[0].month) === monthOrdinal(points[points.length - 1].month)) {
       root.classList.add("chart-empty");
-      root.innerHTML = '<p class="empty-state">A verified revenue and date mapping across at least two distinct months is required to show a trend.</p>';
+      const hasMultipleCurrencies = Array.isArray(metrics.revenueCurrencies) && metrics.revenueCurrencies.length > 1;
+      const emptyMessage = hasMultipleCurrencies
+        ? "Revenue is available in multiple currencies. Select or filter one currency before viewing a combined monthly trend; the currencies are intentionally not added together."
+        : "A verified revenue and date mapping across at least two distinct months is required to show a trend.";
+      root.innerHTML = '<p class="empty-state">' + escapeHTML(emptyMessage) + '</p>';
+      const noteNode = document.querySelector(selector === "#analytics-revenue-chart"
+        ? "#analytics-revenue-chart-note" : "#overview-revenue-chart-note");
+      if (noteNode) noteNode.textContent = emptyMessage;
       return;
     }
 
