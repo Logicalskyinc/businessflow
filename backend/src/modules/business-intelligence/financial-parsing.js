@@ -69,7 +69,7 @@ export function parseFinancialAmount(input) {
   else if (!currencyCode && hasCfaCode) currencyAmbiguousReason = "cfa_currency";
   const currencyAmbiguous = Boolean(currencyAmbiguousReason);
 
-  raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|FCFA|CFA)\b/gi, "");
+  raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD|FCFA|CFA)\b/gi, "");
   raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
 
   if (/^-/.test(raw)) {
