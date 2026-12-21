@@ -2395,7 +2395,7 @@ function buildDatasetReadout(dataset){
           value: (bucket.total / bucket.count).toLocaleString(undefined, { maximumFractionDigits: 2 })
         });
       }
-      notes.push("Amounts are grouped by detected currency. Unspecified values have not been relabelled as the workspace currency.");
+      notes.push("Amounts are grouped by detected currency. Unmarked numeric values use the configured workspace currency; unresolved currency symbols are excluded for review.");
     } else {
       notes.push("The mapped amount column contains no safely readable amounts.");
     }
