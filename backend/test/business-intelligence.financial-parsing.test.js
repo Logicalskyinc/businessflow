@@ -92,3 +92,15 @@ test("rejects malformed repeated decimal separators", () => {
   assert.equal(parseFinancialAmount("1,234,56").status, "invalid");
   assert.equal(parseFinancialAmount("1.234.56").status, "invalid");
 });
+
+
+test("rejects contradictory negative signs", () => {
+  assert.equal(parseFinancialAmount("(-20.00)").status, "invalid");
+  assert.equal(parseFinancialAmount("-20.00-").status, "invalid");
+});
+
+test("supports additional explicit ISO currency codes", () => {
+  assert.equal(parseFinancialAmount("125.50 NZD").currencyCode, "NZD");
+  assert.equal(parseFinancialAmount("125.50 SGD").currencyCode, "SGD");
+  assert.equal(inferCurrencyFromColumn("Amount_HKD"), "HKD");
+});
