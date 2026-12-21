@@ -276,3 +276,17 @@ test("rejects currency symbols that conflict with the mapped source currency", (
   assert.equal(result.metrics.revenueTotal, null);
   assert.equal(result.dataQuality.currencyConflictValues, 1);
 });
+
+
+test("reports when unmarked numeric revenue values inherit the workspace currency", () => {
+  const result = buildBusinessInsights({
+    profile: { ...profile, currency_code: "XOF" },
+    imports: [{ id: "workspace-currency-1", name: "Unmarked values", row_count: 1,
+      column_mapping: { Amount: "revenue" },
+      rows: [{ Amount: "100" }] }]
+  });
+  assert.equal(result.metrics.revenueTotal, 100);
+  assert.equal(result.metrics.revenueCurrency, "XOF");
+  assert.equal(result.dataQuality.assumedWorkspaceCurrencyValues, 1);
+  assert.ok(result.dataQuality.notes.some(note => note.includes("interpreted using the workspace currency XOF")));
+});
