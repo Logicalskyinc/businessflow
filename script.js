@@ -2271,10 +2271,20 @@ function buildDatasetReadout(dataset){
       const codeMatch = raw.match(/\b(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL)\b/i);
       const code = codeMatch ? codeMatch[1].toUpperCase() : null;
       if (code && columnCurrency && code !== columnCurrency) return { status: "invalid" };
-      const symbolCurrency = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : null;
+      const symbolCurrency = raw.includes("€") ? "EUR" : raw.includes("£") ? "GBP" : raw.includes("₹") ? "INR" : null;
       if (symbolCurrency && code && symbolCurrency !== code) return { status: "invalid" };
-      const currency = code || symbolCurrency || columnCurrency || "Unspecified";
-      if (raw.includes("$") && !code && !columnCurrency) return { status: "currency_ambiguous" };
+      const workspaceCurrency = String(latestBusinessInsights?.business?.currencyCode || "").toUpperCase();
+      const hasCfaCode = /\b(?:FCFA|CFA)\b/i.test(raw);
+      const hasDollarSymbol = raw.includes("$");
+      const hasYenSymbol = raw.includes("¥");
+      const symbolResolvedByWorkspace =
+        (hasDollarSymbol && ["USD", "CAD", "AUD", "NZD", "SGD", "HKD"].includes(workspaceCurrency)) ||
+        (hasYenSymbol && ["JPY", "CNY"].includes(workspaceCurrency)) ||
+        (hasCfaCode && ["XOF", "XAF"].includes(workspaceCurrency));
+      const currency = code || symbolCurrency || columnCurrency ||
+        (symbolResolvedByWorkspace ? workspaceCurrency : hasCfaCode ? "CFA" : "Unspecified");
+      if (((hasDollarSymbol || hasYenSymbol) && !code && !columnCurrency && !symbolResolvedByWorkspace) ||
+          (hasCfaCode && !columnCurrency && !symbolResolvedByWorkspace)) return { status: "currency_ambiguous" };
       raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|FCFA|CFA)\b/gi, "");
       raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
       if (/^-/.test(raw)) { negative = !negative; raw = raw.slice(1).trim(); }
@@ -2366,6 +2376,13 @@ function buildDatasetReadout(dataset){
         if (date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day) {
           iso = year + "-" + String(month).padStart(2, "0") + "-" + String(day).padStart(2, "0");
         }
+      } else if (/^\d{5,6}$/.test(raw)) {
+        const serial = Number(raw);
+        if (serial >= 1 && serial <= 2958465) {
+          const date = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+          iso = date.getUTCFullYear() + "-" + String(date.getUTCMonth() + 1).padStart(2, "0") +
+            "-" + String(date.getUTCDate()).padStart(2, "0");
+        }
       } else {
         match = raw.match(/^(\d{1,2})[/. -](\d{1,2})[/. -](\d{2}|\d{4})$/);
         if (match) {
@@ -2390,8 +2407,8 @@ function buildDatasetReadout(dataset){
     parsedDates.sort();
     if (parsedDates.length) cards.push({
       label: "Date coverage",
-      value: new Date(parsedDates[0] + "T00:00:00Z").toLocaleDateString() + " – " +
-        new Date(parsedDates[parsedDates.length - 1] + "T00:00:00Z").toLocaleDateString()
+      value: new Date(parsedDates[0] + "T00:00:00Z").toLocaleDateString(undefined, { timeZone: "UTC" }) + " – " +
+        new Date(parsedDates[parsedDates.length - 1] + "T00:00:00Z").toLocaleDateString(undefined, { timeZone: "UTC" })
     });
     if (invalidDates) notes.push(invalidDates + " date cells are invalid and were excluded from coverage.");
     if (ambiguousDates) notes.push(ambiguousDates + " date cells are ambiguous, for example day/month values where both parts are 12 or less.");
