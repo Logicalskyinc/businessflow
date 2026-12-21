@@ -2280,6 +2280,7 @@ function buildDatasetReadout(dataset){
   if (revenueColumn) {
     const columnCurrencyMatch = revenueColumn.match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD)$/i);
     const columnCurrency = columnCurrencyMatch ? columnCurrencyMatch[1].toUpperCase() : null;
+    const workspaceCurrency = String(latestBusinessInsights?.business?.currencyCode || "").toUpperCase();
     const buckets = new Map();
     let missing = 0, invalid = 0, ambiguous = 0, currencyAmbiguous = 0, assumedWorkspaceCurrency = 0;
 
@@ -2317,7 +2318,6 @@ function buildDatasetReadout(dataset){
       if (symbolReason && columnCurrency && !columnCurrencyCodes[symbolReason].includes(columnCurrency)) {
         return { status: "currency_conflict" };
       }
-      const workspaceCurrency = String(latestBusinessInsights?.business?.currencyCode || "").toUpperCase();
       const hasCfaCode = /\b(?:FCFA|CFA)\b/i.test(raw);
       const hasDollarSymbol = raw.includes("$");
       const hasYenSymbol = raw.includes("¥");
