@@ -2281,7 +2281,7 @@ function buildDatasetReadout(dataset){
     const columnCurrencyMatch = revenueColumn.match(/(?:^|_)(USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD)$/i);
     const columnCurrency = columnCurrencyMatch ? columnCurrencyMatch[1].toUpperCase() : null;
     const buckets = new Map();
-    let missing = 0, invalid = 0, ambiguous = 0, currencyAmbiguous = 0;
+    let missing = 0, invalid = 0, ambiguous = 0, currencyAmbiguous = 0, assumedWorkspaceCurrency = 0;
 
     const parseAmount = value => {
       if (value === null || value === undefined || String(value).trim() === "") return { status: "empty" };
@@ -2326,8 +2326,9 @@ function buildDatasetReadout(dataset){
         (hasYenSymbol && ["JPY", "CNY"].includes(workspaceCurrency)) ||
         (hasCfaCode && ["XOF", "XAF"].includes(workspaceCurrency));
       const currency = code || symbolCurrency || columnCurrency ||
-        (symbolResolvedByWorkspace ? workspaceCurrency : hasCfaCode ? "CFA" : "Unspecified");
-      if (((hasDollarSymbol || hasYenSymbol) && !code && !columnCurrency && !symbolResolvedByWorkspace) ||
+        (symbolResolvedByWorkspace ? workspaceCurrency : hasCfaCode ? "CFA" : workspaceCurrency || "Unspecified");
+      if (!code && !symbolReason && !columnCurrency && workspaceCurrency) assumedWorkspaceCurrency++;
+      if (((hasDollarSymbol || hasYenSymbol || rawHasFranc) && !code && !columnCurrency && !symbolResolvedByWorkspace && !symbolCurrency) ||
           (hasCfaCode && !columnCurrency && !symbolResolvedByWorkspace)) return { status: "currency_ambiguous" };
       raw = raw.replace(/\b(?:USD|EUR|GBP|XOF|XAF|CAD|AUD|CHF|JPY|NGN|GHS|KES|ZAR|MAD|CNY|INR|BRL|NZD|SGD|HKD|FCFA|CFA)\b/gi, "");
       raw = raw.replace(/[€£$¥₹₣]/g, "").replace(/[\u00A0\u202F\u2007\u2009]/g, " ").trim();
@@ -2400,7 +2401,8 @@ function buildDatasetReadout(dataset){
     if (missing) notes.push(missing + " amount cells are blank and were excluded.");
     if (invalid) notes.push(invalid + " amount cells are invalid and were excluded.");
     if (ambiguous) notes.push(ambiguous + " amount cells have ambiguous decimal/thousands separators and need review.");
-    if (currencyAmbiguous) notes.push(currencyAmbiguous + " amount cells use a dollar symbol without a currency code or source-column currency suffix.");
+    if (currencyAmbiguous) notes.push(currencyAmbiguous + " amount cells use an ambiguous currency symbol or code without a reliable source/workspace currency.");
+    if (assumedWorkspaceCurrency) notes.push(assumedWorkspaceCurrency + " unmarked amount values were interpreted using workspace currency " + workspaceCurrency + ".");
     if (columnCurrency) notes.push("The mapped source-column name indicates " + columnCurrency + ".");
   } else {
     notes.push("Map the column containing job prices, payments or sales amounts to “Revenue / amount” to calculate totals.");
