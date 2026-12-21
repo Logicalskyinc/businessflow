@@ -229,6 +229,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         ambiguousRevenueValues ? ambiguousRevenueValues + " revenue cells use ambiguous decimal/thousands separators." : "",
         currencyAmbiguousValues ? currencyAmbiguousValues + " revenue cells use a currency symbol that cannot identify one currency." : "",
         currencyConflictValues ? currencyConflictValues + " revenue cells conflict with the currency in the mapped column name." : "",
+        currencyMismatch ? "The imported source currency is " + sourceCurrencies.join(", ") + " while the workspace currency is " + profile.currency_code + ". Currency totals are kept separate and are not converted." : "",
         !revenueDateMapped ? "Revenue and date are not both mapped in the same dataset, so no monthly trend can be verified." : "",
         missingRevenueMonths.length ? missingRevenueMonths.length + " months between the observed dates have no imported rows; they are not treated as zero revenue." : ""
       ].filter(Boolean);
@@ -238,7 +239,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         summary: revenueSummary,
         evidence: revenueQuality.length ? revenueQuality.join(" ") : "Mapped revenue cells were parsed and grouped without mixing currencies.",
         recommendedAction: currencyMismatch
-          ? "Confirm the source currency before comparing these amounts with workspace goals or other datasets."
+          ? "Confirm whether the imported amounts are in " + sourceCurrencies.join(" and ") + " or " + profile.currency_code + " before making financial comparisons."
           : sourceCurrencies.length > 1
             ? "Keep currency totals separate. Add an approved exchange-rate source and conversion date before comparing them in one base currency."
             : ambiguousRevenueValues || invalidRevenueValues || currencyAmbiguousValues || currencyConflictValues || missingRevenueValues
@@ -331,7 +332,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         ...(ambiguousRevenueValues ? [ambiguousRevenueValues + " revenue cells have ambiguous separators and need review."] : []),
         ...(currencyAmbiguousValues ? [currencyAmbiguousValues + " revenue cells use ambiguous currency symbols and need a mapped currency or explicit ISO code."] : []),
         ...(currencyConflictValues ? [currencyConflictValues + " revenue cells conflict with the mapped source-column currency suffix."] : []),
-        ...(currencyMismatch ? ["The imported source currency differs from workspace currency " + profile.currency_code + ". Currency totals are kept separate."] : []),
+        ...(currencyMismatch ? ["The imported source currency is " + sourceCurrencies.join(", ") + " while the workspace currency is " + profile.currency_code + ". Currency totals are kept separate and are not converted."] : []),
         ...(revenueMapped && !revenueDateMapped ? ["Revenue and date must both be mapped in the same import to calculate monthly revenue."] : []),
         ...(missingDateValues ? [missingDateValues + " date cells are blank and were excluded from monthly grouping."] : []),
         ...(invalidDateValues ? [invalidDateValues + " date cells are invalid and were excluded from monthly grouping."] : []),
