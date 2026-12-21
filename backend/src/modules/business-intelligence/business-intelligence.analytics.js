@@ -10,7 +10,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
   let revenueMapped = false, revenueDateMapped = false, customerMapped = false, productMapped = false, dateMapped = false;
   const revenueSourceColumns = new Set();
   let missingRevenueValues = 0, invalidRevenueValues = 0, ambiguousRevenueValues = 0;
-  let currencyAmbiguousValues = 0, currencyConflictValues = 0, revenueValueCount = 0;
+  let currencyAmbiguousValues = 0, currencyConflictValues = 0, assumedWorkspaceCurrencyValues = 0, revenueValueCount = 0;
   let missingDateValues = 0, invalidDateValues = 0, ambiguousDateValues = 0;
   const revenueBuckets = new Map();
   const customerIds = new Set(), customerFrequency = new Map(), productFrequency = new Map(), dateValues = [];
@@ -114,6 +114,9 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
             amountCurrency = parsedAmount.currencyCode || sourceColumnCurrency ||
               (parsedAmount.currencyAmbiguous ? String(profile.currency_code).toUpperCase() : null) ||
               String(profile.currency_code || "UNSPECIFIED").toUpperCase();
+            if (!parsedAmount.currencyCode && !sourceColumnCurrency && !parsedAmount.currencyAmbiguous && profile.currency_code) {
+              assumedWorkspaceCurrencyValues++;
+            }
             let bucket = revenueBuckets.get(amountCurrency);
             if (!bucket) {
               bucket = { total: 0, records: 0, monthlyRevenue: new Map() };
@@ -322,7 +325,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
       duplicateImportCount: duplicateImportGroups.length,
       duplicateImportGroups,
       missingRevenueValues, invalidRevenueValues, ambiguousRevenueValues,
-      currencyAmbiguousValues, currencyConflictValues,
+      currencyAmbiguousValues, currencyConflictValues, assumedWorkspaceCurrencyValues,
       missingDateValues, invalidDateValues, ambiguousDateValues,
       notes: !rows.length ? ["No imported records are available."] : [
         ...(!revenueMapped ? ["Revenue field is not mapped."] : []),
@@ -332,6 +335,7 @@ export function buildBusinessInsights({ profile, imports = [], goals = [], exper
         ...(ambiguousRevenueValues ? [ambiguousRevenueValues + " revenue cells have ambiguous separators and need review."] : []),
         ...(currencyAmbiguousValues ? [currencyAmbiguousValues + " revenue cells use ambiguous currency symbols and need a mapped currency or explicit ISO code."] : []),
         ...(currencyConflictValues ? [currencyConflictValues + " revenue cells conflict with the mapped source-column currency suffix."] : []),
+        ...(assumedWorkspaceCurrencyValues ? [assumedWorkspaceCurrencyValues + " revenue values had no currency marker or source-column suffix and were interpreted using the workspace currency " + profile.currency_code + "."] : []),
         ...(currencyMismatch ? ["The imported source currency is " + sourceCurrencies.join(", ") + " while the workspace currency is " + profile.currency_code + ". Currency totals are kept separate and are not converted."] : []),
         ...(revenueMapped && !revenueDateMapped ? ["Revenue and date must both be mapped in the same import to calculate monthly revenue."] : []),
         ...(missingDateValues ? [missingDateValues + " date cells are blank and were excluded from monthly grouping."] : []),
