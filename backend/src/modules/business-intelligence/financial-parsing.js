@@ -126,12 +126,7 @@ export function parseFinancialAmount(input) {
       if (allGrouping) {
         normalized = parts.join("");
       } else {
-        const fractionPart = parts.at(-1);
-        const integerPart = parts.slice(0, -1).join(separator);
-        if (!/^[0-9]{1,6}$/.test(fractionPart) || !parseGroupedInteger(integerPart, separator)) {
-          return invalidAmount();
-        }
-        normalized = integerPart.split(separator).join("") + "." + fractionPart;
+        return invalidAmount();
       }
     } else {
       const [integerPart, fractionPart] = parts;
@@ -156,7 +151,7 @@ export function parseFinancialAmount(input) {
 
   const parsed = Number((negative ? "-" : "") + normalized);
   return Number.isFinite(parsed)
-    ? { value: parsed, status: "valid", currencyCode, currencyAmbiguous }
+    ? { value: parsed, status: "valid", currencyCode, currencyAmbiguous, currencyAmbiguousReason }
     : invalidAmount();
 }
 
