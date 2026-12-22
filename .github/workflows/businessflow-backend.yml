@@ -9,6 +9,7 @@ on:
       - "frontend-config.js"
       - "index.html"
       - ".github/workflows/businessflow-backend.yml"
+      - ".github/workflows/businessflow-quality.yml"
   push:
     branches:
       - main
@@ -22,6 +23,7 @@ on:
       - "index.html"
       - "render.yaml"
       - ".github/workflows/businessflow-backend.yml"
+      - ".github/workflows/businessflow-quality.yml"
 
 permissions:
   contents: read
