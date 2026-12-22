@@ -327,13 +327,19 @@ router.post("/:conversationId/messages", async (req, res, next) => {
             );
           }
 
+          const conversationHistory = await loadConversationHistory(
+            req.supabase,
+            conversationId,
+            userMessage.id
+          );
           const recovered = await greySender({
             userId: req.user.id,
             businessId: conversation.business_id,
             message: userMessage.content,
             requestId: clientMessageId,
             conversationId: undefined,
-            workspaceContext
+            workspaceContext,
+            conversationHistory
           });
           const { data: initialized, error: completionError } = await req.supabase.rpc(
             "businessflow_complete_grey_initialization",
@@ -560,9 +566,38 @@ async function sendGreyTurnWithRecovery({ req, conversation, message, workspaceC
     });
     if (resetError) throw resetError;
     if (reset !== true) throw new GreyIntegrationError("Grey conversation state changed during recovery.", 503, true);
+    const conversationHistory = await loadConversationHistory(
+      req.supabase,
+      message.conversation_id,
+      message.id
+    );
     conversation.grey_conversation_id = null;
-    return initialize();
+    const { data: init, error: initError } = await req.supabase.rpc("businessflow_claim_grey_initialization", {
+      p_conversation_id: message.conversation_id,
+      p_message_id: message.id,
+      p_user_id: req.user.id
+    });
+    if (initError) throw initError;
+    if (init?.status !== "claimed" || !isUuid(init.token) || init.message_id !== message.id) {
+      throw new GreyIntegrationError("Grey conversation reinitialization could not be claimed safely.", 503, true);
+    }
+    const recovered = await greySender({ ...args, conversationId: undefined, conversationHistory });
+    await persistInitialization(init.token, recovered);
+    return recovered;
   }
+}
+
+async function loadConversationHistory(supabase, conversationId, currentMessageId) {
+  const { data, error } = await supabase.from("businessflow_messages")
+    .select("id,role,content,created_at")
+    .eq("conversation_id", conversationId)
+    .order("created_at", { ascending: true })
+    .limit(100);
+  if (error) throw error;
+  return (data ?? [])
+    .filter(item => item.id !== currentMessageId && ["user", "assistant"].includes(item.role))
+    .slice(-12)
+    .map(item => ({ role: item.role, content: item.content }));
 }
 
 function buildDatasetAnalysisReply(context) {
