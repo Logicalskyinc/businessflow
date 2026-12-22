@@ -32,13 +32,16 @@ function createHarness({ greySender } = {}) {
       let operation = "select";
       let payload;
       const filters = {};
+      let orderBy = null;
+      let orderAscending = true;
+      let limitValue = null;
       const query = {
         select() { return query; },
         insert(value) { operation = "insert"; payload = value; return query; },
         update(value) { operation = "update"; payload = value; return query; },
         eq(column, value) { filters[column] = value; return query; },
-        order() { return query; },
-        limit() { return query; },
+        order(column, options = {}) { orderBy = column; orderAscending = options.ascending !== false; return query; },
+        limit(value) { limitValue = value; return query; },
         async single() {
           return { data: null, error: null };
         },
@@ -58,6 +61,17 @@ function createHarness({ greySender } = {}) {
           if (table === "businessflow_conversations" && operation === "update") {
             Object.assign(state.conversation, payload);
             return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          }
+          if (table === "businessflow_messages" && operation === "select") {
+            let rows = state.messages.filter(item =>
+              Object.entries(filters).every(([key, value]) => item[key] === value)
+            );
+            if (orderBy) rows = rows.sort((a, b) =>
+              (a[orderBy] ?? 0) < (b[orderBy] ?? 0) ? (orderAscending ? -1 : 1) :
+              (a[orderBy] ?? 0) > (b[orderBy] ?? 0) ? (orderAscending ? 1 : -1) : 0
+            );
+            if (limitValue !== null) rows = rows.slice(0, limitValue);
+            return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
           }
           return Promise.resolve({ data: [], error: null }).then(resolve, reject);
         }
@@ -336,16 +350,14 @@ test("later message cannot overtake an earlier persisted message after its lease
 
     const laterAttempt = await harness.post(secondId, "Later message");
     const laterBody = await laterAttempt.json();
-    assert.equal(laterAttempt.status, 503);
-    assert.equal(laterBody.retryable, true);
-    assert.equal(harness.state.greyCalls.length, 0);
+    assert.equal(laterAttempt.status, 201);
+    assert.equal(laterBody.assistant_message?.reply_to_message_id, harness.state.messages.find(item => item.client_message_id === secondId)?.id);
+    assert.equal(harness.state.greyCalls.length, 2);
 
-    const earlierResponse = await harness.post(firstId, "Earlier pending message");
-    assert.equal(earlierResponse.status, 201);
-    assert.equal(harness.state.messages.find(item => item.id === firstMessage.id)?.role, "user");
-
-    const laterRetry = await harness.post(secondId, "Later message");
-    assert.equal(laterRetry.status, 201);
+    const earlierReply = harness.state.messages.find(item => item.reply_to_message_id === firstMessage.id);
+    assert.ok(earlierReply, "the older message must be answered before the current turn");
+    const currentReply = harness.state.messages.find(item => item.reply_to_message_id === laterBody.user_message.id);
+    assert.ok(currentReply, "the current reply must remain associated with the current user message");
     assert.deepEqual(
       harness.state.messages.filter(item => item.role === "assistant").map(item => item.content),
       ["Grey test reply", "Grey test reply"]
