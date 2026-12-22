@@ -99,6 +99,22 @@ test("sends authenticated requests and validates Grey's response", async () => {
     return greyResponse();
   });
 });
+test("sends prior transcript when reinitializing a stale Grey conversation", async () => {
+  const conversationHistory = [
+    { role: "user", content: "Earlier question" },
+    { role: "assistant", content: "Earlier answer" }
+  ];
+  let captured;
+  await withGreyEnvironment(async () => {
+    const result = await sendMessageToGrey(request({ conversationHistory }));
+    assert.equal(result.response, "Grey response");
+  }, async (_url, options) => {
+    captured = JSON.parse(options.body);
+    return greyResponse();
+  });
+  assert.deepEqual(captured.conversation_history, conversationHistory);
+});
+
 
 test("keeps the same idempotency key and payload after a connection failure", async () => {
   const captured = [];
@@ -179,4 +195,21 @@ test("rejects malformed successful responses", async () => {
       error => error instanceof GreyIntegrationError && error.status === 502
     );
   }, async () => greyResponse({ conversation_id: "not-a-uuid" }));
+});
+
+test("surfaces Grey's typed stale conversation response without treating it as a generic retry", async () => {
+  await withGreyEnvironment(async () => {
+    await assert.rejects(
+      sendMessageToGrey(request()),
+      error => error instanceof GreyIntegrationError &&
+        error.status === 409 &&
+        error.retryable === false &&
+        error.code === "conversation_not_found"
+    );
+  }, async () => new Response(JSON.stringify({
+    ok: false,
+    code: "conversation_not_found",
+    error: "The Grey conversation is unavailable.",
+    retryable: false
+  }), { status: 409, headers: { "content-type": "application/json" } }));
 });

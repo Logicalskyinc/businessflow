@@ -30,11 +30,12 @@ export function createBusinessFlowToken({ userId, businessId, secret, now = Math
 }
 
 export class GreyIntegrationError extends Error {
-  constructor(message, status = 502, retryable = false) {
+  constructor(message, status = 502, retryable = false, code = null) {
     super(message);
     this.name = "GreyIntegrationError";
     this.status = status;
     this.retryable = retryable;
+    this.code = code;
   }
 }
 
@@ -44,7 +45,8 @@ export async function sendMessageToGrey({
   message,
   requestId,
   conversationId,
-  workspaceContext
+  workspaceContext,
+  conversationHistory = []
 }) {
   const baseUrl = process.env.GREY_API_URL?.trim();
   const secret = process.env.GREY_BUSINESSFLOW_JWT_SECRET;
@@ -71,6 +73,9 @@ export async function sendMessageToGrey({
     const token = createBusinessFlowToken({ userId, businessId, secret });
     const body = { message, request_id: requestId, workspace_context: workspaceContext };
     if (conversationId) body.conversation_id = conversationId;
+    if (Array.isArray(conversationHistory) && conversationHistory.length) {
+      body.conversation_history = conversationHistory;
+    }
 
     let response;
     try {
@@ -87,6 +92,14 @@ export async function sendMessageToGrey({
     let payload;
     try { payload = await response.json(); } catch { payload = null; }
     if (!response.ok) {
+      if (response.status === 409 && payload?.code === "conversation_not_found") {
+        throw new GreyIntegrationError(
+          "The saved Grey conversation is unavailable and must be reinitialized.",
+          409,
+          false,
+          "conversation_not_found"
+        );
+      }
       const retryable = response.status === 409 || response.status === 429 || response.status >= 500;
       if (retryable) throw new GreyIntegrationError("Grey is temporarily unable to process this message. Retry it.", 503, true);
       throw new GreyIntegrationError("Grey rejected the integration request. Check the server configuration.", 502);

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { createConversationRouter } from "../src/modules/business-intelligence/conversation.routes.js";
+import { GreyIntegrationError } from "../src/modules/business-intelligence/grey-client.js";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const BUSINESS_ID = "22222222-2222-4222-8222-222222222222";
@@ -32,13 +33,18 @@ function createHarness({ greySender } = {}) {
       let operation = "select";
       let payload;
       const filters = {};
+      const lteFilters = {};
+      let orderBy = null;
+      let orderAscending = true;
+      let limitValue = null;
       const query = {
         select() { return query; },
         insert(value) { operation = "insert"; payload = value; return query; },
         update(value) { operation = "update"; payload = value; return query; },
         eq(column, value) { filters[column] = value; return query; },
-        order() { return query; },
-        limit() { return query; },
+        lte(column, value) { lteFilters[column] = value; return query; },
+        order(column, options = {}) { orderBy = column; orderAscending = options.ascending !== false; return query; },
+        limit(value) { limitValue = value; return query; },
         async single() {
           return { data: null, error: null };
         },
@@ -58,6 +64,18 @@ function createHarness({ greySender } = {}) {
           if (table === "businessflow_conversations" && operation === "update") {
             Object.assign(state.conversation, payload);
             return Promise.resolve({ data: null, error: null }).then(resolve, reject);
+          }
+          if (table === "businessflow_messages" && operation === "select") {
+            let rows = state.messages.filter(item =>
+              Object.entries(filters).every(([key, value]) => item[key] === value) &&
+              Object.entries(lteFilters).every(([key, value]) => item[key] <= value)
+            );
+            if (orderBy) rows = rows.sort((a, b) =>
+              (a[orderBy] ?? 0) < (b[orderBy] ?? 0) ? (orderAscending ? -1 : 1) :
+              (a[orderBy] ?? 0) > (b[orderBy] ?? 0) ? (orderAscending ? 1 : -1) : 0
+            );
+            if (limitValue !== null) rows = rows.slice(0, limitValue);
+            return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
           }
           return Promise.resolve({ data: [], error: null }).then(resolve, reject);
         }
@@ -84,6 +102,21 @@ function createHarness({ greySender } = {}) {
         };
         state.messages.push(message);
         return { data: message, error: null };
+      }
+      if (name === "businessflow_reset_stale_grey_conversation") {
+        if (state.conversation.grey_conversation_id !== args.p_stale_grey_conversation_id ||
+            state.activeLease?.token !== args.p_processing_token) return { data: false, error: null };
+        state.conversation.grey_conversation_id = null;
+        state.conversation.grey_initialization_message_id = args.p_message_id;
+        return { data: true, error: null };
+      }
+      if (name === "businessflow_claim_grey_initialization") {
+        const token = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        return { data: { status: "claimed", token, message_id: args.p_message_id }, error: null };
+      }
+      if (name === "businessflow_complete_grey_initialization") {
+        state.conversation.grey_conversation_id = args.p_grey_conversation_id;
+        return { data: true, error: null };
       }
       if (name === "businessflow_set_message_context") return { data: {}, error: null };
       if (name === "businessflow_claim_conversation_message") {
@@ -152,7 +185,7 @@ function createHarness({ greySender } = {}) {
     const address = server.address();
     resolve({
       state,
-      seedUserMessage: (clientMessageId, messageContent) => {
+      seedUserMessage: (clientMessageId, messageContent, sequence = 0) => {
         const message = {
           id: nextMessageId(),
           conversation_id: CONVERSATION_ID,
@@ -161,10 +194,10 @@ function createHarness({ greySender } = {}) {
           content: messageContent,
           client_message_id: clientMessageId,
           assistant_mode: "grey",
-          conversation_sequence: 0,
-          created_at: new Date(Date.now() - 10000).toISOString()
+          conversation_sequence: sequence,
+          created_at: new Date(Date.now() - 10000 + sequence * 1000).toISOString()
         };
-        state.enqueueNumber = Math.max(state.enqueueNumber, 1);
+        state.enqueueNumber = Math.max(state.enqueueNumber, sequence + 1);
         state.messages.push(message);
         return message;
       },
@@ -336,20 +369,161 @@ test("later message cannot overtake an earlier persisted message after its lease
 
     const laterAttempt = await harness.post(secondId, "Later message");
     const laterBody = await laterAttempt.json();
-    assert.equal(laterAttempt.status, 503);
-    assert.equal(laterBody.retryable, true);
-    assert.equal(harness.state.greyCalls.length, 0);
+    assert.equal(laterAttempt.status, 201);
+    assert.equal(laterBody.assistant_message?.reply_to_message_id, harness.state.messages.find(item => item.client_message_id === secondId)?.id);
+    assert.equal(harness.state.greyCalls.length, 2);
 
-    const earlierResponse = await harness.post(firstId, "Earlier pending message");
-    assert.equal(earlierResponse.status, 201);
-    assert.equal(harness.state.messages.find(item => item.id === firstMessage.id)?.role, "user");
-
-    const laterRetry = await harness.post(secondId, "Later message");
-    assert.equal(laterRetry.status, 201);
+    const earlierReply = harness.state.messages.find(item => item.reply_to_message_id === firstMessage.id);
+    assert.ok(earlierReply, "the older message must be answered before the current turn");
+    const currentReply = harness.state.messages.find(item => item.reply_to_message_id === laterBody.user_message.id);
+    assert.ok(currentReply, "the current reply must remain associated with the current user message");
     assert.deepEqual(
       harness.state.messages.filter(item => item.role === "assistant").map(item => item.content),
       ["Grey test reply", "Grey test reply"]
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("drains multiple earlier unanswered turns before the current turn", async () => {
+  const harness = await createHarness();
+  try {
+    const firstId = "13131313-1313-4313-8313-131313131313";
+    const secondId = "14141414-1414-4414-8414-141414141414";
+    const currentId = "15151515-1515-4515-8515-151515151515";
+    const first = harness.seedUserMessage(firstId, "First pending", 0);
+    const second = harness.seedUserMessage(secondId, "Second pending", 1);
+
+    const response = await harness.post(currentId, "Current message");
+    const body = await response.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(harness.state.greyCalls.length, 3);
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === first.id));
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === second.id));
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === body.user_message.id));
+    assert.deepEqual(
+      harness.state.messages.filter(item => item.role === "assistant").map(item => item.content),
+      ["Grey test reply", "Grey test reply", "Grey test reply"]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("reinitializes an unavailable Grey conversation under the active message lease", async () => {
+  const replacementId = "66666666-6666-4666-8666-666666666666";
+  let calls = 0;
+  const harness = await createHarness({
+    greySender: async request => {
+      calls += 1;
+      if (request.conversationId === GREY_CONVERSATION_ID) {
+        throw new GreyIntegrationError(
+          "The saved Grey conversation is unavailable and must be reinitialized.",
+          409,
+          false,
+          "conversation_not_found"
+        );
+      }
+      return { response: "Recovered Grey reply", conversationId: replacementId, replayed: false };
+    }
+  });
+  try {
+    const prior = harness.seedUserMessage(
+      "16161616-1616-4616-8616-161616161616",
+      "Earlier question",
+      0
+    );
+    harness.state.messages.push({
+      id: "17171717-1717-4717-8717-171717171717",
+      conversation_id: CONVERSATION_ID,
+      role: "assistant",
+      content: "Earlier answer",
+      reply_to_message_id: prior.id,
+      created_at: new Date(Date.now() - 9000).toISOString()
+    });
+    const clientId = "12121212-1212-4212-8212-121212121212";
+    const response = await harness.post(clientId, "Continue after Grey reset");
+    const body = await response.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(body.assistant_message.content, "Recovered Grey reply");
+    assert.equal(harness.state.conversation.grey_conversation_id, replacementId);
+    assert.equal(calls, 2);
+    assert.deepEqual(harness.state.greyCalls[1].conversationHistory, [
+      { role: "user", content: "Earlier question" },
+      { role: "assistant", content: "Earlier answer" }
+    ]);
+    assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+
+test("stale Grey reinitialization excludes later queued turns from an older pending message's transcript", async () => {
+  const replacementId = "68686868-6868-4686-8686-686868686868";
+  const calls = [];
+  const harness = await createHarness({
+    greySender: async request => {
+      calls.push(request);
+      if (request.conversationId === GREY_CONVERSATION_ID) {
+        throw new GreyIntegrationError(
+          "The saved Grey conversation is unavailable.",
+          409,
+          false,
+          "conversation_not_found"
+        );
+      }
+      return {
+        response: "Recovered in order",
+        conversationId: replacementId,
+        replayed: false
+      };
+    }
+  });
+  try {
+    const prior = harness.seedUserMessage(
+      "20202020-2020-4020-8020-202020202020",
+      "Prior answered question",
+      0
+    );
+    harness.state.messages.push({
+      id: "21212121-2121-4121-8121-212121212121",
+      conversation_id: CONVERSATION_ID,
+      role: "assistant",
+      content: "Prior answer",
+      reply_to_message_id: prior.id,
+      created_at: new Date(Date.now() - 9500).toISOString()
+    });
+    const pending = harness.seedUserMessage(
+      "22222222-2222-4222-8222-222222222222",
+      "Oldest pending question",
+      1
+    );
+    harness.seedUserMessage(
+      "23232323-2323-4323-8323-232323232323",
+      "Later queued question",
+      2
+    );
+
+    const response = await harness.post(
+      "24242424-2424-4424-8424-242424242424",
+      "Current question"
+    );
+    assert.equal(response.status, 201);
+
+    const reinitialized = calls.find(call => Array.isArray(call.conversationHistory));
+    assert.ok(reinitialized);
+    assert.deepEqual(reinitialized.conversationHistory, [
+      { role: "user", content: "Prior answered question" },
+      { role: "assistant", content: "Prior answer" }
+    ]);
+    assert.ok(!reinitialized.conversationHistory.some(item =>
+      item.content === "Later queued question" || item.content === "Current question"
+    ));
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === pending.id));
   } finally {
     await harness.close();
   }
