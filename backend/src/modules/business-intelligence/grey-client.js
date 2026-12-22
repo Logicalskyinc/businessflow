@@ -45,7 +45,8 @@ export async function sendMessageToGrey({
   message,
   requestId,
   conversationId,
-  workspaceContext
+  workspaceContext,
+  conversationHistory = []
 }) {
   const baseUrl = process.env.GREY_API_URL?.trim();
   const secret = process.env.GREY_BUSINESSFLOW_JWT_SECRET;
@@ -72,6 +73,9 @@ export async function sendMessageToGrey({
     const token = createBusinessFlowToken({ userId, businessId, secret });
     const body = { message, request_id: requestId, workspace_context: workspaceContext };
     if (conversationId) body.conversation_id = conversationId;
+    if (Array.isArray(conversationHistory) && conversationHistory.length) {
+      body.conversation_history = conversationHistory;
+    }
 
     let response;
     try {
