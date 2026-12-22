@@ -34,16 +34,16 @@ begin
     return false;
   end if;
 
-  if not exists (
-    select 1
-    from public.businessflow_conversation_processing_leases l
-    where l.conversation_id = p_conversation_id
-      and l.message_id = p_message_id
-      and l.user_id = p_user_id
-      and l.token = p_processing_token
-      and l.lease_expires_at > clock_timestamp()
-    for update
-  ) then
+  perform 1
+  from public.businessflow_conversation_processing_leases l
+  where l.conversation_id = p_conversation_id
+    and l.message_id = p_message_id
+    and l.user_id = p_user_id
+    and l.token = p_processing_token
+    and l.lease_expires_at > clock_timestamp()
+  for update;
+
+  if not found then
     raise exception 'conversation_processing_lease_lost' using errcode = '55000';
   end if;
 
