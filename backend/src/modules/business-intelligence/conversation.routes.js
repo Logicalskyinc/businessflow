@@ -256,14 +256,88 @@ router.post("/:conversationId/messages", async (req, res, next) => {
       // If we recovered a previous first turn, now process this turn against
       // the recovered Grey conversation using this turn's own idempotency key.
       if (!grey) {
-        grey = await greySender({
-          userId: req.user.id,
-          businessId: conversation.business_id,
-          message: userMessage.content,
-          requestId: clientMessageId,
-          conversationId: isOriginalInitializationMessage ? undefined : greyConversationId,
-          workspaceContext
-        });
+        try {
+          grey = await greySender({
+            userId: req.user.id,
+            businessId: conversation.business_id,
+            message: userMessage.content,
+            requestId: clientMessageId,
+            conversationId: greyConversationId,
+            workspaceContext
+          });
+        } catch (error) {
+          if (!(error instanceof GreyIntegrationError) || error.code !== "conversation_not_found") {
+            throw error;
+          }
+
+          // Replace only the exact stale mapping, and only while this request
+          // still owns the active message lease and is at the FIFO head.
+          const { data: reset, error: resetError } = await req.supabase.rpc(
+            "businessflow_reset_stale_grey_conversation",
+            {
+              p_conversation_id: conversationId,
+              p_message_id: userMessage.id,
+              p_processing_token: processingToken,
+              p_stale_grey_conversation_id: greyConversationId,
+              p_user_id: req.user.id
+            }
+          );
+          if (resetError) throw resetError;
+          if (reset !== true) {
+            throw new GreyIntegrationError(
+              "Grey conversation state changed during recovery. Retry this message.",
+              503,
+              true
+            );
+          }
+
+          const { data: initialization, error: initializationError } = await req.supabase.rpc(
+            "businessflow_claim_grey_initialization",
+            {
+              p_conversation_id: conversationId,
+              p_message_id: userMessage.id,
+              p_user_id: req.user.id
+            }
+          );
+          if (initializationError) throw initializationError;
+          if (initialization?.status !== "claimed" ||
+              !isUuid(initialization.token) ||
+              initialization.message_id !== userMessage.id) {
+            throw new GreyIntegrationError(
+              "Grey conversation reinitialization could not be claimed safely.",
+              503,
+              true
+            );
+          }
+
+          const recovered = await greySender({
+            userId: req.user.id,
+            businessId: conversation.business_id,
+            message: userMessage.content,
+            requestId: clientMessageId,
+            conversationId: undefined,
+            workspaceContext
+          });
+          const { data: initialized, error: completionError } = await req.supabase.rpc(
+            "businessflow_complete_grey_initialization",
+            {
+              p_conversation_id: conversationId,
+              p_token: initialization.token,
+              p_grey_conversation_id: recovered.conversationId,
+              p_user_id: req.user.id
+            }
+          );
+          if (completionError) throw completionError;
+          if (initialized !== true) {
+            throw new GreyIntegrationError(
+              "The recovered Grey conversation ID could not be saved. Retry this message.",
+              503,
+              true
+            );
+          }
+          greyConversationId = recovered.conversationId;
+          grey = recovered;
+        }
       }
 
       const assistantMessage = await completeAssistantMessage(grey.response);
