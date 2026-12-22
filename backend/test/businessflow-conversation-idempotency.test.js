@@ -182,7 +182,7 @@ function createHarness({ greySender } = {}) {
     const address = server.address();
     resolve({
       state,
-      seedUserMessage: (clientMessageId, messageContent) => {
+      seedUserMessage: (clientMessageId, messageContent, sequence = 0) => {
         const message = {
           id: nextMessageId(),
           conversation_id: CONVERSATION_ID,
@@ -191,10 +191,10 @@ function createHarness({ greySender } = {}) {
           content: messageContent,
           client_message_id: clientMessageId,
           assistant_mode: "grey",
-          conversation_sequence: 0,
-          created_at: new Date(Date.now() - 10000).toISOString()
+          conversation_sequence: sequence,
+          created_at: new Date(Date.now() - 10000 + sequence * 1000).toISOString()
         };
-        state.enqueueNumber = Math.max(state.enqueueNumber, 1);
+        state.enqueueNumber = Math.max(state.enqueueNumber, sequence + 1);
         state.messages.push(message);
         return message;
       },
@@ -382,6 +382,33 @@ test("later message cannot overtake an earlier persisted message after its lease
     await harness.close();
   }
 });
+
+test("drains multiple earlier unanswered turns before the current turn", async () => {
+  const harness = await createHarness();
+  try {
+    const firstId = "13131313-1313-4313-8313-131313131313";
+    const secondId = "14141414-1414-4414-8414-141414141414";
+    const currentId = "15151515-1515-4515-8515-151515151515";
+    const first = harness.seedUserMessage(firstId, "First pending", 0);
+    const second = harness.seedUserMessage(secondId, "Second pending", 1);
+
+    const response = await harness.post(currentId, "Current message");
+    const body = await response.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(harness.state.greyCalls.length, 3);
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === first.id));
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === second.id));
+    assert.ok(harness.state.messages.some(item => item.reply_to_message_id === body.user_message.id));
+    assert.deepEqual(
+      harness.state.messages.filter(item => item.role === "assistant").map(item => item.content),
+      ["Grey test reply", "Grey test reply", "Grey test reply"]
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
 test("reinitializes an unavailable Grey conversation under the active message lease", async () => {
   const replacementId = "66666666-6666-4666-8666-666666666666";
   let calls = 0;
