@@ -103,7 +103,10 @@ router.post("/:conversationId/messages", async (req, res, next) => {
       });
       if (processingClaimError) throw processingClaimError;
 
-      if (processingClaim?.status === "busy") {
+      // Drain a bounded number of older unanswered turns before claiming
+      // the current message. Each iteration persists exactly one older reply.
+      let recoveredEarlierTurns = 0;
+      while (processingClaim?.status === "busy" && recoveredEarlierTurns < 12) {
         await recoverEarlierPendingTurn({
           req,
           conversation,
@@ -111,6 +114,7 @@ router.post("/:conversationId/messages", async (req, res, next) => {
           workspaceContextBuilder,
           greySender
         });
+        recoveredEarlierTurns += 1;
         const retryClaim = await req.supabase.rpc("businessflow_claim_conversation_message", {
           p_conversation_id: conversationId,
           p_message_id: userMessage.id,
