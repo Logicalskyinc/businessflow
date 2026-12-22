@@ -335,7 +335,7 @@ router.post("/:conversationId/messages", async (req, res, next) => {
           const conversationHistory = await loadConversationHistory(
             req.supabase,
             conversationId,
-            userMessage.id
+            userMessage
           );
           const recovered = await greySender({
             userId: req.user.id,
@@ -574,7 +574,7 @@ async function sendGreyTurnWithRecovery({ req, conversation, message, workspaceC
     const conversationHistory = await loadConversationHistory(
       req.supabase,
       message.conversation_id,
-      message.id
+      message
     );
     conversation.grey_conversation_id = null;
     const { data: init, error: initError } = await req.supabase.rpc("businessflow_claim_grey_initialization", {
@@ -592,15 +592,24 @@ async function sendGreyTurnWithRecovery({ req, conversation, message, workspaceC
   }
 }
 
-async function loadConversationHistory(supabase, conversationId, currentMessageId) {
+async function loadConversationHistory(supabase, conversationId, currentMessage) {
+  // A recovered older turn must not see later queued user messages as history.
+  // Cut the query off at this turn's persisted timestamp before applying the
+  // bounded transcript window.
   const { data, error } = await supabase.from("businessflow_messages")
     .select("id,role,content,created_at")
     .eq("conversation_id", conversationId)
-    .order("created_at", { ascending: true })
+    .lte("created_at", currentMessage.created_at)
+    .order("created_at", { ascending: false })
     .limit(100);
   if (error) throw error;
-  const prior = (data ?? [])
-    .filter(item => item.id !== currentMessageId && ["user", "assistant"].includes(item.role))
+  const ordered = (data ?? []).reverse();
+  const currentIndex = ordered.findIndex(item => item.id === currentMessage.id);
+  if (currentIndex < 0) {
+    throw new GreyIntegrationError("The message history cutoff could not be verified.", 503, true);
+  }
+  const prior = ordered.slice(0, currentIndex)
+    .filter(item => ["user", "assistant"].includes(item.role))
     .slice(-12);
   const bounded = [];
   let totalBytes = 0;
