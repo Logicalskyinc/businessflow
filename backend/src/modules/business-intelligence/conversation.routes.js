@@ -96,12 +96,29 @@ router.post("/:conversationId/messages", async (req, res, next) => {
 
     let processingToken = null;
     try {
-      const { data: processingClaim, error: processingClaimError } = await req.supabase.rpc("businessflow_claim_conversation_message", {
+      let { data: processingClaim, error: processingClaimError } = await req.supabase.rpc("businessflow_claim_conversation_message", {
         p_conversation_id: conversationId,
         p_message_id: userMessage.id,
         p_user_id: req.user.id
       });
       if (processingClaimError) throw processingClaimError;
+
+      if (processingClaim?.status === "busy") {
+        await recoverEarlierPendingTurn({
+          req,
+          conversation,
+          currentMessage: userMessage,
+          workspaceContextBuilder,
+          greySender
+        });
+        const retryClaim = await req.supabase.rpc("businessflow_claim_conversation_message", {
+          p_conversation_id: conversationId,
+          p_message_id: userMessage.id,
+          p_user_id: req.user.id
+        });
+        if (retryClaim.error) throw retryClaim.error;
+        processingClaim = retryClaim.data;
+      }
 
       if (processingClaim?.status === "completed") {
         const { data: completedReply, error: completedReplyError } = await req.supabase.from("businessflow_messages")
@@ -382,6 +399,171 @@ router.post("/:conversationId/messages", async (req, res, next) => {
 }
 
 export const conversationRouter = createConversationRouter();
+
+/**
+ * If FIFO blocks a new turn, finish the oldest earlier unanswered turn first.
+ * Every reply is still committed against its own user message under its own lease.
+ */
+async function recoverEarlierPendingTurn({ req, conversation, currentMessage, workspaceContextBuilder, greySender }) {
+  const conversationId = currentMessage.conversation_id;
+  const { data: users, error: usersError } = await req.supabase.from("businessflow_messages")
+    .select("id,conversation_id,content,client_message_id,assistant_mode,conversation_sequence,workspace_context")
+    .eq("conversation_id", conversationId)
+    .eq("role", "user")
+    .order("conversation_sequence", { ascending: true })
+    .limit(100);
+  if (usersError) throw usersError;
+
+  const { data: replies, error: repliesError } = await req.supabase.from("businessflow_messages")
+    .select("reply_to_message_id")
+    .eq("conversation_id", conversationId)
+    .eq("role", "assistant")
+    .limit(100);
+  if (repliesError) throw repliesError;
+  const repliedIds = new Set((replies ?? []).map(item => item.reply_to_message_id));
+  const pending = (users ?? []).find(item =>
+    item.conversation_sequence < currentMessage.conversation_sequence && !repliedIds.has(item.id)
+  );
+  if (!pending) {
+    throw new GreyIntegrationError(
+      "Another message is being processed for this conversation. Retry this message shortly.",
+      503,
+      true
+    );
+  }
+
+  const { data: claim, error: claimError } = await req.supabase.rpc("businessflow_claim_conversation_message", {
+    p_conversation_id: conversationId,
+    p_message_id: pending.id,
+    p_user_id: req.user.id
+  });
+  if (claimError) throw claimError;
+  if (claim?.status === "completed") return;
+  if (claim?.status !== "claimed" || !isUuid(claim.token)) {
+    throw new GreyIntegrationError(
+      "An earlier message is still being processed. Retry this message shortly.",
+      503,
+      true
+    );
+  }
+
+  let workspaceContext = pending.workspace_context;
+  try {
+    if (!workspaceContext || typeof workspaceContext !== "object") {
+      const candidate = await workspaceContextBuilder(req.supabase, conversation.business_id);
+      const { data, error } = await req.supabase.rpc("businessflow_set_message_context", {
+        p_message_id: pending.id,
+        p_context: candidate,
+        p_user_id: req.user.id
+      });
+      if (error) throw error;
+      if (!data || typeof data !== "object") {
+        throw new GreyIntegrationError("Earlier message workspace context could not be recovered.", 503, true);
+      }
+      workspaceContext = data;
+    }
+
+    let answer;
+    if (/\b(analy[sz](?:e|es|ed|ing|is)|based on (?:my )?(?:dataset|data)|analyse? (?:my )?(?:dataset|data))\b/i.test(pending.content)) {
+      answer = buildDatasetAnalysisReply(workspaceContext);
+    } else {
+      const grey = await sendGreyTurnWithRecovery({
+        req,
+        conversation,
+        message: pending,
+        workspaceContext,
+        processingToken: claim.token,
+        greySender
+      });
+      answer = grey.response;
+    }
+
+    const { data: saved, error: saveError } = await req.supabase.rpc("businessflow_complete_conversation_message", {
+      p_conversation_id: conversationId,
+      p_message_id: pending.id,
+      p_token: claim.token,
+      p_content: answer,
+      p_assistant_mode: pending.assistant_mode ?? "grey",
+      p_user_id: req.user.id
+    });
+    if (saveError) throw saveError;
+    if (!saved?.id) {
+      throw new GreyIntegrationError("The earlier assistant reply could not be committed safely.", 503, true);
+    }
+  } finally {
+    const { error: releaseError } = await req.supabase.rpc("businessflow_release_conversation_message", {
+      p_conversation_id: conversationId,
+      p_token: claim.token,
+      p_user_id: req.user.id
+    });
+    if (releaseError) throw releaseError;
+  }
+}
+
+async function sendGreyTurnWithRecovery({ req, conversation, message, workspaceContext, processingToken, greySender }) {
+  const args = {
+    userId: req.user.id,
+    businessId: conversation.business_id,
+    message: message.content,
+    requestId: message.client_message_id,
+    workspaceContext
+  };
+
+  const persistInitialization = async (token, result) => {
+    const { data, error } = await req.supabase.rpc("businessflow_complete_grey_initialization", {
+      p_conversation_id: message.conversation_id,
+      p_token: token,
+      p_grey_conversation_id: result.conversationId,
+      p_user_id: req.user.id
+    });
+    if (error) throw error;
+    if (data !== true) {
+      throw new GreyIntegrationError("Grey conversation initialization could not be committed.", 503, true);
+    }
+    conversation.grey_conversation_id = result.conversationId;
+  };
+
+  const initialize = async () => {
+    const { data: init, error } = await req.supabase.rpc("businessflow_claim_grey_initialization", {
+      p_conversation_id: message.conversation_id,
+      p_message_id: message.id,
+      p_user_id: req.user.id
+    });
+    if (error) throw error;
+    if (init?.status === "busy") {
+      throw new GreyIntegrationError("Grey conversation initialization is busy. Retry shortly.", 503, true);
+    }
+    if (init?.status === "claimed" && isUuid(init.token) && init.message_id === message.id) {
+      const result = await greySender({ ...args, conversationId: undefined });
+      await persistInitialization(init.token, result);
+      return result;
+    }
+    if (init?.status === "ready" && isUuid(init.conversation_id)) {
+      conversation.grey_conversation_id = init.conversation_id;
+      return greySender({ ...args, conversationId: init.conversation_id });
+    }
+    throw new GreyIntegrationError("Grey initialization state is invalid.", 503, true);
+  };
+
+  if (!conversation.grey_conversation_id) return initialize();
+
+  try {
+    return await greySender({ ...args, conversationId: conversation.grey_conversation_id });
+  } catch (error) {
+    if (!(error instanceof GreyIntegrationError) || error.code !== "conversation_not_found") throw error;
+    const { data: reset, error: resetError } = await req.supabase.rpc("businessflow_reset_stale_grey_conversation", {
+      p_conversation_id: message.conversation_id,
+      p_message_id: message.id,
+      p_processing_token: processingToken,
+      p_stale_grey_conversation_id: conversation.grey_conversation_id,
+      p_user_id: req.user.id
+    });
+    if (resetError) throw resetError;
+    if (reset !== true) throw new GreyIntegrationError("Grey conversation state changed during recovery.", 503, true);
+    conversation.grey_conversation_id = null;
+    return initialize();
+  }
+}
 
 function buildDatasetAnalysisReply(context) {
   const analysis = context.analysis || {};
