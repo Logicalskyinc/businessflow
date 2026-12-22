@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { createConversationRouter } from "../src/modules/business-intelligence/conversation.routes.js";
+import { GreyIntegrationError } from "../src/modules/business-intelligence/grey-client.js";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const BUSINESS_ID = "22222222-2222-4222-8222-222222222222";
@@ -98,6 +99,21 @@ function createHarness({ greySender } = {}) {
         };
         state.messages.push(message);
         return { data: message, error: null };
+      }
+      if (name === "businessflow_reset_stale_grey_conversation") {
+        if (state.conversation.grey_conversation_id !== args.p_stale_grey_conversation_id ||
+            state.activeLease?.token !== args.p_processing_token) return { data: false, error: null };
+        state.conversation.grey_conversation_id = null;
+        state.conversation.grey_initialization_message_id = args.p_message_id;
+        return { data: true, error: null };
+      }
+      if (name === "businessflow_claim_grey_initialization") {
+        const token = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        return { data: { status: "claimed", token, message_id: args.p_message_id }, error: null };
+      }
+      if (name === "businessflow_complete_grey_initialization") {
+        state.conversation.grey_conversation_id = args.p_grey_conversation_id;
+        return { data: true, error: null };
       }
       if (name === "businessflow_set_message_context") return { data: {}, error: null };
       if (name === "businessflow_claim_conversation_message") {
@@ -366,6 +382,38 @@ test("later message cannot overtake an earlier persisted message after its lease
     await harness.close();
   }
 });
+test("reinitializes an unavailable Grey conversation under the active message lease", async () => {
+  const replacementId = "66666666-6666-4666-8666-666666666666";
+  let calls = 0;
+  const harness = await createHarness({
+    greySender: async request => {
+      calls += 1;
+      if (request.conversationId === GREY_CONVERSATION_ID) {
+        throw new GreyIntegrationError(
+          "The saved Grey conversation is unavailable and must be reinitialized.",
+          409,
+          false,
+          "conversation_not_found"
+        );
+      }
+      return { response: "Recovered Grey reply", conversationId: replacementId, replayed: false };
+    }
+  });
+  try {
+    const clientId = "12121212-1212-4212-8212-121212121212";
+    const response = await harness.post(clientId, "Continue after Grey reset");
+    const body = await response.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(body.assistant_message.content, "Recovered Grey reply");
+    assert.equal(harness.state.conversation.grey_conversation_id, replacementId);
+    assert.equal(calls, 2);
+    assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
 
 test("a worker whose lease was replaced cannot commit its stale Grey response", async () => {
   let releaseGrey;
