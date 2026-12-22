@@ -99,6 +99,22 @@ test("sends authenticated requests and validates Grey's response", async () => {
     return greyResponse();
   });
 });
+test("sends prior transcript when reinitializing a stale Grey conversation", async () => {
+  const conversationHistory = [
+    { role: "user", content: "Earlier question" },
+    { role: "assistant", content: "Earlier answer" }
+  ];
+  let captured;
+  await withGreyEnvironment(async () => {
+    const result = await sendMessageToGrey(request({ conversationHistory }));
+    assert.equal(result.response, "Grey response");
+  }, async (_url, options) => {
+    captured = JSON.parse(options.body);
+    return greyResponse();
+  });
+  assert.deepEqual(captured.conversation_history, conversationHistory);
+});
+
 
 test("keeps the same idempotency key and payload after a connection failure", async () => {
   const captured = [];
