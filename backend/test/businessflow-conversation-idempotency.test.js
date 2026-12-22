@@ -427,6 +427,19 @@ test("reinitializes an unavailable Grey conversation under the active message le
     }
   });
   try {
+    const prior = harness.seedUserMessage(
+      "16161616-1616-4616-8616-161616161616",
+      "Earlier question",
+      0
+    );
+    harness.state.messages.push({
+      id: "17171717-1717-4717-8717-171717171717",
+      conversation_id: CONVERSATION_ID,
+      role: "assistant",
+      content: "Earlier answer",
+      reply_to_message_id: prior.id,
+      created_at: new Date(Date.now() - 9000).toISOString()
+    });
     const clientId = "12121212-1212-4212-8212-121212121212";
     const response = await harness.post(clientId, "Continue after Grey reset");
     const body = await response.json();
@@ -435,7 +448,11 @@ test("reinitializes an unavailable Grey conversation under the active message le
     assert.equal(body.assistant_message.content, "Recovered Grey reply");
     assert.equal(harness.state.conversation.grey_conversation_id, replacementId);
     assert.equal(calls, 2);
-    assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 1);
+    assert.deepEqual(harness.state.greyCalls[1].conversationHistory, [
+      { role: "user", content: "Earlier question" },
+      { role: "assistant", content: "Earlier answer" }
+    ]);
+    assert.equal(harness.state.messages.filter(item => item.role === "assistant").length, 2);
   } finally {
     await harness.close();
   }
