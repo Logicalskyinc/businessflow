@@ -495,7 +495,7 @@ test("stale Grey reinitialization excludes later queued turns from an older pend
       role: "assistant",
       content: "Prior answer",
       reply_to_message_id: prior.id,
-      created_at: new Date(Date.now() - 8500).toISOString()
+      created_at: new Date(Date.now() - 9500).toISOString()
     });
     const pending = harness.seedUserMessage(
       "22222222-2222-4222-8222-222222222222",
