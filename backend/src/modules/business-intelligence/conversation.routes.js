@@ -598,10 +598,19 @@ async function loadConversationHistory(supabase, conversationId, currentMessageI
     .order("created_at", { ascending: true })
     .limit(100);
   if (error) throw error;
-  return (data ?? [])
+  const prior = (data ?? [])
     .filter(item => item.id !== currentMessageId && ["user", "assistant"].includes(item.role))
-    .slice(-12)
-    .map(item => ({ role: item.role, content: item.content }));
+    .slice(-12);
+  const bounded = [];
+  let totalBytes = 0;
+  for (const item of prior.reverse()) {
+    const content = String(item.content ?? "");
+    const bytes = Buffer.byteLength(content, "utf8");
+    if (!content.trim() || bytes > 8_000 || totalBytes + bytes > 24_000) break;
+    bounded.push({ role: item.role, content });
+    totalBytes += bytes;
+  }
+  return bounded.reverse();
 }
 
 function buildDatasetAnalysisReply(context) {
